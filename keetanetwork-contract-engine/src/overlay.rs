@@ -25,6 +25,10 @@ struct Reads {
 	storage: BTreeMap<StorageKey, Option<Vec<u8>>>,
 	/// (from, to, token) → why the ledger would refuse that `SEND`
 	send_refusals: BTreeMap<(String, String, String), Option<String>>,
+	/// (account, token) → why the ledger would refuse that supply change
+	supply_refusals: BTreeMap<(String, String), Option<String>>,
+	/// account → why the ledger would refuse it creating a token
+	create_token_refusals: BTreeMap<String, Option<String>>,
 }
 
 /// A call's state.
@@ -32,11 +36,13 @@ struct Reads {
 pub(crate) struct Overlay {
 	reads: Reads,
 	balances: BTreeMap<(String, String), BigUint>,
+	/// Token supplies the call changed, and tokens it created
+	supplies: BTreeMap<String, BigUint>,
 	/// Account info contracts set during the call
 	infos: BTreeMap<String, AccountInfo>,
 	/// The call's writes, `None` for deleted
 	storage: BTreeMap<StorageKey, Option<Vec<u8>>>,
-	/// Contracts' `SEND`s, in order
+	/// Contracts' `SEND`s and token administration, in order
 	pub(crate) effects: Vec<Effect>,
 }
 
@@ -95,17 +101,7 @@ impl Overlay {
 		if *amount == BigUint::ZERO {
 			return Err(ledger("cannot send a zero amount"));
 		}
-		let refusal = match self
-			.reads
-			.send_refusals
-			.entry((from.to_string(), to.to_string(), token.to_string()))
-		{
-			Entry::Occupied(entry) => entry.get().clone(),
-			Entry::Vacant(entry) => entry.insert(host.send_refusal(from, to, token)?).clone(),
-		};
-		if let Some(reason) = refusal {
-			return Err(ledger(format!("cannot send {token} from {from} to {to}: {reason}")));
-		}
+		self.check_send(host, from, to, token)?;
 		self.debit(host, from, token, amount)?;
 		self.credit(host, to, token, amount)?;
 		self.effects.push(Effect::Send {
@@ -118,11 +114,136 @@ impl Overlay {
 		Ok(())
 	}
 
+	/// Fails unless the ledger's permissions allow a `SEND` of `token` from
+	/// `from` to `to` ([`Host::send_refusal`]).
+	fn check_send(&mut self, host: &dyn Host, from: &str, to: &str, token: &str) -> Result<(), EngineError> {
+		let refusal = match self
+			.reads
+			.send_refusals
+			.entry((from.to_string(), to.to_string(), token.to_string()))
+		{
+			Entry::Occupied(entry) => entry.get().clone(),
+			Entry::Vacant(entry) => entry.insert(host.send_refusal(from, to, token)?).clone(),
+		};
+		match refusal {
+			Some(reason) => Err(ledger(format!("cannot send {token} from {from} to {to}: {reason}"))),
+			None => Ok(()),
+		}
+	}
+
 	pub(crate) fn supply(&mut self, host: &dyn Host, token: &str) -> HostResult<Option<BigUint>> {
+		if let Some(supply) = self.supplies.get(token) {
+			return Ok(Some(supply.clone()));
+		}
 		Ok(match self.reads.supplies.entry(token.to_string()) {
 			Entry::Occupied(entry) => entry.get().clone(),
 			Entry::Vacant(entry) => entry.insert(host.token_supply(token)?).clone(),
 		})
+	}
+
+	/// `contract` creates the token `token` (the address it and `nonce`
+	/// name), with a supply of zero. Fails if the token exists already, or
+	/// unless the ledger's permissions let the contract create tokens
+	/// ([`Host::create_token_refusal`]).
+	pub(crate) fn create_token(
+		&mut self,
+		host: &dyn Host,
+		contract: &str,
+		token: &str,
+		nonce: [u8; 32],
+		info: AccountInfo,
+	) -> Result<(), EngineError> {
+		let refusal = match self.reads.create_token_refusals.entry(contract.to_string()) {
+			Entry::Occupied(entry) => entry.get().clone(),
+			Entry::Vacant(entry) => entry.insert(host.create_token_refusal(contract)?).clone(),
+		};
+		if let Some(reason) = refusal {
+			return Err(ledger(format!("{contract} cannot create tokens: {reason}")));
+		}
+		if self.supply(host, token)?.is_some() {
+			return Err(ledger(format!("{token} exists already")));
+		}
+		self.supplies.insert(token.to_string(), BigUint::ZERO);
+		self.effects.push(Effect::CreateToken {
+			contract: contract.to_string(),
+			token: token.to_string(),
+			nonce,
+			info,
+		});
+		Ok(())
+	}
+
+	/// Fails unless the ledger's permissions let `contract` change `token`'s
+	/// supply ([`Host::supply_refusal`]), and returns the supply.
+	fn check_supply(&mut self, host: &dyn Host, contract: &str, token: &str) -> Result<BigUint, EngineError> {
+		let created = self
+			.effects
+			.iter()
+			.any(|effect| matches!(effect, Effect::CreateToken { token: created, .. } if created == token));
+		if created {
+			return Err(ledger(format!(
+				"{token} is created by this call: its supply can change once its creation is on the ledger"
+			)));
+		}
+		let refusal = match self
+			.reads
+			.supply_refusals
+			.entry((contract.to_string(), token.to_string()))
+		{
+			Entry::Occupied(entry) => entry.get().clone(),
+			Entry::Vacant(entry) => entry.insert(host.supply_refusal(contract, token)?).clone(),
+		};
+		if let Some(reason) = refusal {
+			return Err(ledger(format!("{contract} cannot change the supply of {token}: {reason}")));
+		}
+		self.supply(host, token)?
+			.ok_or_else(|| ledger(format!("{token} is not a token")))
+	}
+
+	/// `contract` mints `amount` of `token` to `to`: the supply grows, and
+	/// `to` is credited as by a `SEND` from the token, which the ledger's
+	/// permissions must allow.
+	pub(crate) fn mint(
+		&mut self,
+		host: &dyn Host,
+		contract: &str,
+		token: &str,
+		to: &str,
+		amount: &BigUint,
+	) -> Result<(), EngineError> {
+		let supply = self.check_supply(host, contract, token)?;
+		self.check_send(host, token, to, token)?;
+		self.supplies.insert(token.to_string(), supply + amount);
+		self.credit(host, to, token, amount)?;
+		self.effects.push(Effect::Mint {
+			contract: contract.to_string(),
+			token: token.to_string(),
+			to: to.to_string(),
+			amount: amount.clone(),
+		});
+		Ok(())
+	}
+
+	/// `contract` burns `amount` of `token` from its own balance.
+	pub(crate) fn burn(
+		&mut self,
+		host: &dyn Host,
+		contract: &str,
+		token: &str,
+		amount: &BigUint,
+	) -> Result<(), EngineError> {
+		let supply = self.check_supply(host, contract, token)?;
+		self.debit(host, contract, token, amount)?;
+		if supply < *amount {
+			return Err(ledger(format!("{token}'s supply is less than {amount}")));
+		}
+		self.supplies.insert(token.to_string(), supply - amount);
+		self.effects.push(Effect::Burn {
+			contract: contract.to_string(),
+			token: token.to_string(),
+			amount: amount.clone(),
+		});
+		Ok(())
 	}
 
 	pub(crate) fn contract(&mut self, host: &dyn Host, address: &str) -> Result<ContractRecord, EngineError> {

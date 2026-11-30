@@ -246,6 +246,20 @@ pub mod syscall {
 	/// `(fields_ptr)`: `SET_INFO` on the contract's account; `fields_ptr`
 	/// points to three slices: name, description, metadata.
 	pub const SET_INFO: &str = "keeta_set_info";
+	/// `(nonce_ptr, fields_ptr, out_address)`: create a token owned by the
+	/// contract, at the address the contract and the 32-byte nonce name,
+	/// written to `out_address`; `fields_ptr` points to three slices: its
+	/// name, description and metadata. It is open to everyone. Fails if the
+	/// token exists, or if the contract may not create tokens (it needs
+	/// `TOKEN_ADMIN_CREATE` on the network, as any token's creator does).
+	pub const CREATE_TOKEN: &str = "keeta_create_token";
+	/// `(token, to, amount)`: add `amount` to a token's supply and credit it
+	/// to `to`. The contract needs `TOKEN_ADMIN_SUPPLY` on the token.
+	pub const MINT: &str = "keeta_mint";
+	/// `(token, amount)`: take `amount` of a token from the contract's
+	/// balance out of its supply. The contract needs `TOKEN_ADMIN_SUPPLY`
+	/// on the token.
+	pub const BURN: &str = "keeta_burn";
 	/// `(contract, metas_ptr, meta_count, data_ptr, data_len)`: run another
 	/// contract. Each meta is `(index: u64, writable: u64)`, an account of
 	/// this invocation to pass on.
@@ -284,6 +298,9 @@ pub mod syscall {
 		BALANCE,
 		SUPPLY,
 		SET_INFO,
+		CREATE_TOKEN,
+		MINT,
+		BURN,
 		INVOKE,
 		DECIMAL,
 		PANIC,

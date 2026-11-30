@@ -25,7 +25,8 @@ pub const ACCOUNT_LOAD: u64 = 100;
 /// Writing a changed account, plus one unit per 8 bytes.
 pub const ACCOUNT_WRITE: u64 = 1_000;
 
-/// A ledger effect: `SEND` or `SET_INFO`.
+/// A ledger effect: `SEND`, `SET_INFO`, or creating, minting or burning a
+/// token.
 pub const LEDGER: u64 = 1_000;
 
 /// Checking a signature, plus one unit per two bytes of message hashed.

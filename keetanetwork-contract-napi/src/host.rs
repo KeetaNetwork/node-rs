@@ -90,4 +90,12 @@ impl Host for JsHost {
 	fn send_refusal(&self, from: &str, to: &str, token: &str) -> HostResult<Option<String>> {
 		self.ask(HostRequest::SendRefusal { from: from.to_string(), to: to.to_string(), token: token.to_string() })
 	}
+
+	fn supply_refusal(&self, account: &str, token: &str) -> HostResult<Option<String>> {
+		self.ask(HostRequest::SupplyRefusal { account: account.to_string(), token: token.to_string() })
+	}
+
+	fn create_token_refusal(&self, account: &str) -> HostResult<Option<String>> {
+		self.ask(HostRequest::CreateTokenRefusal { account: account.to_string() })
+	}
 }

@@ -112,11 +112,24 @@ would: `ACCESS` on the token for both accounts and, into a storage account,
 (`Host::send_refusal`), so a token's admin can keep a contract from paying an
 account it has not approved, and a refusal fails the call.
 
+Contracts also administer tokens, under the same permissions a key holder's
+operations would need. `create_token` makes the token that the contract and a
+32-byte nonce name (`token_address`), with the contract as its owner. The
+token is open to everyone, since a contract cannot grant permissions, and
+creating it needs `TOKEN_ADMIN_CREATE` on the network
+(`Host::create_token_refusal`). `mint` adds to a token's supply and credits
+any account, as a `SEND` from the token would. `burn` takes from the
+contract's own balance. Both need `TOKEN_ADMIN_SUPPLY` on the token
+(`Host::supply_refusal`), which the contract holds as the owner of the tokens
+it created. The host answers from the ledger before the call, so a token's
+supply can change only from the staple after the one that creates it.
+
 | Function | Does |
 | --- | --- |
 | `send` | `SEND` from the contract, with an optional `external` memo |
 | `balance`, `supply` | An account's balance of a token, and a token's supply |
 | `set_info` | `SET_INFO` on the contract, held to Keeta's field rules |
+| `create_token`, `mint`, `burn` | Create a token the contract owns, and change a token's supply |
 | `invoke`, `set_return_data`, `return_data` | Call another contract and pass data back |
 | `log`, `attribute` | Log lines, and attributes on the invocation's event |
 | `sha256`, `state_id` | Hashing, and naming accounts |
@@ -148,8 +161,9 @@ format panics.
    host's state with the call's own writes on top.
 4. **Outcome.** `LedgerOutcome` lists every state account the call read
    (with the data it had), every account it changed (with its new data),
-   and its effects: the contracts' `SEND`s in order, then a `SET_INFO` for
-   each contract whose info changed. It also carries the return data,
+   and its effects: the contracts' `SEND`s and the tokens they create, mint
+   and burn, in order, then a `SET_INFO` for each contract whose info
+   changed. It also carries the return data,
    events, logs and gas used.
 
 ## What the tests show
@@ -169,6 +183,8 @@ format panics.
 | A failure anywhere fails the whole call | `a_failure_anywhere_fails_the_whole_call` |
 | Contracts set their account's info within Keeta's field rules, and setting the same info is no effect | `contracts_set_their_accounts_info_within_keetas_field_rules` |
 | Contracts cannot overspend | `contracts_cannot_overspend` |
+| A contract creates the token its nonce names, once, and mints and burns it from the next call on | `contracts_create_mint_and_burn_their_own_tokens` |
+| A contract changes another token's supply only with `TOKEN_ADMIN_SUPPLY`, and mints only to accounts a `SEND` could reach | `contracts_administer_other_tokens_only_when_granted` |
 | Only sBPF v3 code is stored | `only_sbpf_v3_contracts_are_stored` |
 | Code is capped in size when stored (512 KiB by default, as on the node), and code already deployed keeps running if the cap is lowered | `code_size_is_capped_when_stored` |
 | Host failures abort the call | `host_failures_abort_the_call` |
@@ -197,9 +213,12 @@ an account or sends where the ledger's permissions refuse.
    `MemoryHost` does the same, enforces the storage rule, and
    `MemoryHost::set_access` takes an account's `ACCESS` on a token away.
 
-4. **Contracts cannot issue tokens.** Keeta requires every token to have a
-   key-holding owner, so there are no host functions to create, mint or
-   burn them.
+4. **Contracts issue only their own tokens.** Keeta lets only keyed
+   accounts hold `TOKEN_ADMIN_SUPPLY` or `TOKEN_ADMIN_CREATE` as grants, and
+   a contract is a storage account. So a contract mints and burns the tokens
+   it created (it owns them) but cannot be granted a say over anyone else's,
+   and it creates tokens only on a network whose default permission lets
+   everyone.
 
 5. **Initialization is first come, first served.** Deploying runs no code,
    so whoever sends a contract's `Init` first becomes its admin in the

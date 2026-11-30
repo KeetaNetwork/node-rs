@@ -9,8 +9,8 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use keetanetwork_contract_std::abi::layout;
 use keetanetwork_contract_std::{
-	attribute, bail, entrypoint, invoke, log, return_data, send, set_info, set_return_data, verify, Address, Context,
-	ContractResult,
+	attribute, bail, burn, create_token, entrypoint, invoke, log, mint, return_data, send, set_info, set_return_data,
+	verify, Address, Context, ContractResult,
 };
 
 #[derive(BorshSerialize, BorshDeserialize, Debug, Clone)]
@@ -50,6 +50,12 @@ pub enum Instruction {
 	/// Return `[1]` if `signature` is `signer`'s signature of the
 	/// concatenation of `message`, else `[0]`.
 	Verify { signer: Address, message: Vec<Vec<u8>>, signature: Vec<u8> },
+	/// Create a token named `name` with `nonce`, and return its address.
+	CreateToken { nonce: [u8; 32], name: String },
+	/// Mint `amount` of `token` to `to`.
+	Mint { token: Address, to: Address, amount: u128 },
+	/// Burn `amount` of `token` from the contract's balance.
+	Burn { token: Address, amount: u128 },
 }
 
 /// What [`Instruction::Echo`] returns.
@@ -133,6 +139,12 @@ fn run(ctx: &mut Context, instruction: Instruction) -> ContractResult {
 			let parts: Vec<&[u8]> = message.iter().map(Vec::as_slice).collect();
 			set_return_data(&[u8::from(verify(&signer, &parts, &signature))]);
 		}
+		Instruction::CreateToken { nonce, name } => {
+			let token = create_token(&nonce, &name, "", "");
+			set_return_data(&token.0);
+		}
+		Instruction::Mint { token, to, amount } => mint(&token, &to, amount),
+		Instruction::Burn { token, amount } => burn(&token, amount),
 		Instruction::Steps(steps) => {
 			for step in steps {
 				run(ctx, step)?;

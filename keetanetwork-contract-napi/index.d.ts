@@ -25,7 +25,8 @@ export declare class ContractEngine {
    * Run a call against the host's ledger, changing nothing. `call` is
    * JSON `{ caller, instruction, funds?, gasLimit, timeMillis }`. Resolves
    * to `{ ok: { data, events, logs, gasUsed, reads, writes, effects } }`,
-   * where `effects` are `SEND`s from contracts and `SET_INFO`s on them.
+   * where `effects` are `SEND`s from contracts, `SET_INFO`s on them, and
+   * the tokens they create, mint and burn.
    */
   runLedgerCall(call: string): Promise<string>
 }

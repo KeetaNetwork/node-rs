@@ -283,6 +283,12 @@ pub enum HostRequest {
 	/// → why the ledger would refuse a `SEND` of `token` from `from` to
 	/// `to` (a missing permission) `| null` if it would accept one
 	SendRefusal { from: String, to: String, token: String },
+	/// → why the ledger would refuse `account` changing `token`'s supply
+	/// (no `TOKEN_ADMIN_SUPPLY`) `| null` if it would accept it
+	SupplyRefusal { account: String, token: String },
+	/// → why the ledger would refuse `account` creating a token (no
+	/// `TOKEN_ADMIN_CREATE` on the network) `| null` if it would accept it
+	CreateTokenRefusal { account: String },
 }
 
 impl HostRequest {
@@ -294,6 +300,8 @@ impl HostRequest {
 			HostRequest::Balance { .. } => "balance",
 			HostRequest::TokenSupply { .. } => "tokenSupply",
 			HostRequest::SendRefusal { .. } => "sendRefusal",
+			HostRequest::SupplyRefusal { .. } => "supplyRefusal",
+			HostRequest::CreateTokenRefusal { .. } => "createTokenRefusal",
 		}
 	}
 }
@@ -377,6 +385,20 @@ pub enum WireLedgerEffect {
 	Send { from: String, to: String, token: String, amount: String, external: Option<String> },
 	/// `SET_INFO` on a contract
 	SetInfo { account: String, name: String, description: String, metadata: String },
+	/// A contract creates a token, with the nonce (hex) that names it
+	CreateToken {
+		contract: String,
+		token: String,
+		#[serde(with = "hash")]
+		nonce: [u8; 32],
+		name: String,
+		description: String,
+		metadata: String,
+	},
+	/// A contract mints a token to `to`
+	Mint { contract: String, token: String, to: String, amount: String },
+	/// A contract burns a token from its own balance
+	Burn { contract: String, token: String, amount: String },
 }
 
 #[derive(Serialize)]
@@ -424,6 +446,20 @@ impl From<LedgerOutcome> for WireLedgerOutcome {
 						description: info.description,
 						metadata: info.metadata,
 					},
+					Effect::CreateToken { contract, token, nonce, info } => WireLedgerEffect::CreateToken {
+						contract,
+						token,
+						nonce,
+						name: info.name,
+						description: info.description,
+						metadata: info.metadata,
+					},
+					Effect::Mint { contract, token, to, amount } => {
+						WireLedgerEffect::Mint { contract, token, to, amount: amount.to_string() }
+					}
+					Effect::Burn { contract, token, amount } => {
+						WireLedgerEffect::Burn { contract, token, amount: amount.to_string() }
+					}
 				})
 				.collect(),
 		}
@@ -566,6 +602,14 @@ mod tests {
 				HostRequest::SendRefusal { from: "f".into(), to: "t".into(), token: "k".into() },
 				json!({ "op": "sendRefusal", "from": "f", "to": "t", "token": "k" }),
 			),
+			(
+				HostRequest::SupplyRefusal { account: "a".into(), token: "k".into() },
+				json!({ "op": "supplyRefusal", "account": "a", "token": "k" }),
+			),
+			(
+				HostRequest::CreateTokenRefusal { account: "a".into() },
+				json!({ "op": "createTokenRefusal", "account": "a" }),
+			),
 		];
 		for (request, expected) in requests {
 			assert_eq!(request.op(), expected["op"]);
@@ -638,6 +682,14 @@ mod tests {
 					account: "c".into(),
 					info: AccountInfo { name: "n".into(), description: "d".into(), metadata: "m".into() },
 				},
+				Effect::CreateToken {
+					contract: "c".into(),
+					token: "k".into(),
+					nonce: [5; 32],
+					info: AccountInfo { name: "P".into(), description: String::new(), metadata: String::new() },
+				},
+				Effect::Mint { contract: "c".into(), token: "k".into(), to: "a".into(), amount: BigUint::from(7u8) },
+				Effect::Burn { contract: "c".into(), token: "k".into(), amount: BigUint::from(2u8) },
 			],
 		};
 		let json = serde_json::to_value(Outcome::Ok(WireLedgerOutcome::from(outcome))).unwrap();
@@ -653,7 +705,10 @@ mod tests {
 				"writes": [{ "owner": "c", "id": hex32(2), "data": "AgM=" }],
 				"effects": [
 					{ "kind": "send", "from": "c", "to": "a", "token": "t", "amount": "340282366920938463463374607431768211456", "external": "memo" },
-					{ "kind": "setInfo", "account": "c", "name": "n", "description": "d", "metadata": "m" }
+					{ "kind": "setInfo", "account": "c", "name": "n", "description": "d", "metadata": "m" },
+					{ "kind": "createToken", "contract": "c", "token": "k", "nonce": hex32(5), "name": "P", "description": "", "metadata": "" },
+					{ "kind": "mint", "contract": "c", "token": "k", "to": "a", "amount": "7" },
+					{ "kind": "burn", "contract": "c", "token": "k", "amount": "2" }
 				]
 			}})
 		);

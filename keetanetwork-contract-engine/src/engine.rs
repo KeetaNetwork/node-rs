@@ -179,6 +179,17 @@ pub enum Effect {
 	Send { from: String, to: String, token: String, amount: BigUint, external: Option<String> },
 	/// `SET_INFO` on a contract.
 	SetInfo { account: String, info: AccountInfo },
+	/// A contract creates a token: the identifier the contract and `nonce`
+	/// name ([`token_address`](crate::token_address)), owned by the
+	/// contract, with this info and open to everyone (a default permission
+	/// of `ACCESS`), since a contract cannot grant permissions.
+	CreateToken { contract: String, token: String, nonce: [u8; 32], info: AccountInfo },
+	/// A contract adds `amount` to a token's supply and credits it to `to`:
+	/// a `TOKEN_ADMIN_SUPPLY` on the token, then a `SEND` from the token.
+	Mint { contract: String, token: String, to: String, amount: BigUint },
+	/// A contract takes `amount` of a token from its own balance out of
+	/// the token's supply.
+	Burn { contract: String, token: String, amount: BigUint },
 }
 
 /// What a call does, for a representative to check, vote on and apply.
@@ -196,9 +207,10 @@ pub struct LedgerOutcome {
 	pub reads: Vec<StateAccess>,
 	/// Every state account the call changed, in (owner, id) order
 	pub writes: Vec<StateAccess>,
-	/// Ledger effects, in order: `SEND`s from contracts, then a `SET_INFO`
-	/// for each contract whose info changed. The call's funds are not among
-	/// them: the caller's block moves those itself.
+	/// Ledger effects, in order: `SEND`s from contracts and the tokens they
+	/// create, mint and burn, as they happened, then a `SET_INFO` for each
+	/// contract whose info changed. The call's funds are not among them:
+	/// the caller's block moves those itself.
 	pub effects: Vec<Effect>,
 }
 

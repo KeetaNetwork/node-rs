@@ -38,6 +38,18 @@ pub fn parse_account_of(address: &str, kind: KeyPairType) -> Result<GenericAccou
 	Ok(account)
 }
 
+/// The address of the token `contract` creates with `nonce`: the
+/// identifier they name ([`GenericAccount::derive_identifier`]), as Keeta
+/// derives an identifier from its creator and a block hash. A contract
+/// chooses the nonce, so its tokens' addresses are known before it
+/// creates them.
+pub fn token_address(contract: &str, nonce: &[u8; 32]) -> Result<String, EngineError> {
+	let token = parse_account(contract)?
+		.derive_identifier(KeyPairType::TOKEN, nonce, 0)
+		.map_err(|error| EngineError::InvalidAddress { address: contract.to_string(), reason: error.to_string() })?;
+	Ok(token.to_string())
+}
+
 /// An address as contracts see it.
 pub fn to_address(account: &str) -> Result<Address, EngineError> {
 	let parsed = parse_account(account)?;

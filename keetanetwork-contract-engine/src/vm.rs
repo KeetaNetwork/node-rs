@@ -32,7 +32,7 @@ use solana_sbpf::program::{BuiltinProgram, SBPFVersion};
 use solana_sbpf::verifier::RequisiteVerifier;
 use solana_sbpf::vm::{CallFrame, Config, ContextObject, EbpfVm, ExecutionMode};
 
-use crate::address::{from_address, parse_account, parse_account_of, to_address};
+use crate::address::{from_address, parse_account, parse_account_of, to_address, token_address};
 use crate::code_cache::CodeCache;
 use crate::engine::{AccountMeta, EngineConfig, Event, Fund, Log};
 use crate::error::{ledger, EngineError};
@@ -838,16 +838,57 @@ impl Invocation {
 		Ok(1)
 	}
 
-	fn set_info(&mut self, fields: u64, _: u64, _: u64, _: u64, _: u64) -> Result<u64, EngineError> {
-		self.charge(gas::SYSCALL + gas::LEDGER)?;
+	/// Name, description and metadata at `fields`, held to `SET_INFO`'s rules.
+	fn read_info(&self, fields: u64) -> Result<AccountInfo, EngineError> {
 		let [name, description, metadata] = self.read_fields(fields, ["name", "description", "metadata"])?;
 		let rules = self.session.rules()?;
 		check_text("name", &rules.name, &name)?;
 		check_text("description", &rules.description, &description)?;
 		check_text("metadata", &rules.metadata, &metadata)?;
-		self.session
+		Ok(AccountInfo { name, description, metadata })
+	}
+
+	fn set_info(&mut self, fields: u64, _: u64, _: u64, _: u64, _: u64) -> Result<u64, EngineError> {
+		self.charge(gas::SYSCALL + gas::LEDGER)?;
+		let info = self.read_info(fields)?;
+		self.session.lock().set_info(&self.contract, info);
+		Ok(0)
+	}
+
+	fn create_token(&mut self, nonce: u64, fields: u64, out: u64, _: u64, _: u64) -> Result<u64, EngineError> {
+		self.charge(gas::SYSCALL + gas::LEDGER)?;
+		let nonce: [u8; 32] = self.read(nonce, 32)?.try_into().expect("32 bytes");
+		let info = self.read_info(fields)?;
+		let token = token_address(&self.contract, &nonce)?;
+		let session = self.session.clone();
+		session
 			.lock()
-			.set_info(&self.contract, AccountInfo { name, description, metadata });
+			.create_token(session.host(), &self.contract, &token, nonce, info)?;
+		self.write(out, &to_address(&token)?.0)?;
+		Ok(0)
+	}
+
+	fn mint(&mut self, token: u64, to: u64, amount: u64, _: u64, _: u64) -> Result<u64, EngineError> {
+		self.charge(gas::SYSCALL + gas::LEDGER)?;
+		let (token, to, amount) = (self.read_address(token)?, self.read_address(to)?, self.read_amount(amount)?);
+		parse_account_of(&token, KeyPairType::TOKEN)?;
+		positive(&amount)?;
+		let session = self.session.clone();
+		session
+			.lock()
+			.mint(session.host(), &self.contract, &token, &to, &amount)?;
+		Ok(0)
+	}
+
+	fn burn(&mut self, token: u64, amount: u64, _: u64, _: u64, _: u64) -> Result<u64, EngineError> {
+		self.charge(gas::SYSCALL + gas::LEDGER)?;
+		let (token, amount) = (self.read_address(token)?, self.read_amount(amount)?);
+		parse_account_of(&token, KeyPairType::TOKEN)?;
+		positive(&amount)?;
+		let session = self.session.clone();
+		session
+			.lock()
+			.burn(session.host(), &self.contract, &token, &amount)?;
 		Ok(0)
 	}
 
@@ -981,6 +1022,9 @@ host_functions! {
 	BalanceCall => balance,
 	SupplyCall => supply,
 	SetInfoCall => set_info,
+	CreateTokenCall => create_token,
+	MintCall => mint,
+	BurnCall => burn,
 	InvokeCall => invoke,
 	DecimalCall => decimal,
 }
@@ -1042,6 +1086,15 @@ fn register_host_functions(loader: &mut BuiltinProgram<Invocation>) -> Result<()
 		.map_err(failed)?;
 	loader
 		.register_definition::<SetInfoCall>(syscall::SET_INFO)
+		.map_err(failed)?;
+	loader
+		.register_definition::<CreateTokenCall>(syscall::CREATE_TOKEN)
+		.map_err(failed)?;
+	loader
+		.register_definition::<MintCall>(syscall::MINT)
+		.map_err(failed)?;
+	loader
+		.register_definition::<BurnCall>(syscall::BURN)
 		.map_err(failed)?;
 	loader
 		.register_definition::<InvokeCall>(syscall::INVOKE)

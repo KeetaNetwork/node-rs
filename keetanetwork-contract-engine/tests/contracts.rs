@@ -966,22 +966,24 @@ fn only_sbpf_v3_contracts_are_stored() {
 
 #[test]
 fn code_size_is_capped_when_stored() {
-	let probe = elf("keeta-probe");
+	// The shop is the smaller of the two: the probe grows with every rule
+	// it tests.
+	let shop = elf("keeta-pet-shop");
 	let pet = elf("keeta-pet");
-	assert!(pet.len() > probe.len());
+	assert!(pet.len() > shop.len());
 
 	// Code over the limit is refused before it is parsed.
-	let world = World::with_config(EngineConfig { max_code_size: probe.len(), ..EngineConfig::default() });
-	let result = world.engine.store_code(&vec![0; probe.len() + 1]);
+	let world = World::with_config(EngineConfig { max_code_size: shop.len(), ..EngineConfig::default() });
+	let result = world.engine.store_code(&vec![0; shop.len() + 1]);
 	assert!(
-		matches!(result, Err(EngineError::CodeTooLarge { size, limit }) if size == probe.len() + 1 && limit == probe.len()),
+		matches!(result, Err(EngineError::CodeTooLarge { size, limit }) if size == shop.len() + 1 && limit == shop.len()),
 		"{result:?}"
 	);
 	let result = world.engine.store_code(&pet);
 	assert!(matches!(result, Err(EngineError::CodeTooLarge { .. })), "{result:?}");
 	world
 		.engine
-		.store_code(&probe)
+		.store_code(&shop)
 		.expect("code at the limit is stored");
 
 	// Lowering the limit leaves code already deployed running: an engine
@@ -1031,6 +1033,12 @@ impl Host for FlakyHost {
 	}
 	fn send_refusal(&self, from: &str, to: &str, token: &str) -> HostResult<Option<String>> {
 		self.inner.send_refusal(from, to, token)
+	}
+	fn supply_refusal(&self, account: &str, token: &str) -> HostResult<Option<String>> {
+		self.inner.supply_refusal(account, token)
+	}
+	fn create_token_refusal(&self, account: &str) -> HostResult<Option<String>> {
+		self.inner.create_token_refusal(account)
 	}
 }
 
@@ -1245,4 +1253,107 @@ fn a_calls_event_attributes_are_capped() {
 	]);
 	let message = contract_error(world.execute(&call, &probe_ix(&probe, vec![], &steps)));
 	assert_eq!(message, "a call's event attributes may add up to 16384 bytes");
+}
+
+// ---------------------------------------------------------------------------
+// Tokens contracts administer
+// ---------------------------------------------------------------------------
+
+use keetanetwork_contract_engine::token_address;
+
+#[test]
+fn contracts_create_mint_and_burn_their_own_tokens() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-probe");
+	let alice = world.alice.clone();
+	let token = token_address(&probe, &[7; 32]).expect("token address");
+	let create = |nonce: [u8; 32]| ProbeIx::CreateToken { nonce, name: "PRB".into() };
+
+	// The contract creates the token its nonce names, and owns it.
+	let call = world.call(&alice);
+	let created = world
+		.execute(&call, &probe_ix(&probe, vec![], &create([7; 32])))
+		.expect("create");
+	assert_eq!(created.data.as_deref(), Some(&addr(&token).0[..]));
+	assert!(matches!(&created.effects[..], [Effect::CreateToken { token: made, .. }] if *made == token));
+	assert_eq!(world.host.supply_of(&token), Some(big(0)));
+	assert_eq!(world.host.token_info_of(&token).map(|info| info.name), Some("PRB".into()));
+
+	// A network that keeps token creation to some accounts can leave the
+	// contract out.
+	world.host.set_token_creation(&probe, false);
+	let call = world.call(&alice);
+	let message = ledger_error(world.execute(&call, &probe_ix(&probe, vec![], &create([9; 32]))));
+	assert!(message.contains("no TOKEN_ADMIN_CREATE"), "{message}");
+	world.host.set_token_creation(&probe, true);
+
+	// Once only.
+	let call = world.call(&alice);
+	let message = ledger_error(world.execute(&call, &probe_ix(&probe, vec![], &create([7; 32]))));
+	assert!(message.contains("exists already"), "{message}");
+
+	// Its supply can change once its creation is on the ledger, not in the
+	// call (or staple) that creates it.
+	let fresh = token_address(&probe, &[8; 32]).expect("token address");
+	let call = world.call(&alice);
+	let steps =
+		ProbeIx::Steps(vec![create([8; 32]), ProbeIx::Mint { token: addr(&fresh), to: addr(&alice), amount: 1 }]);
+	let message = ledger_error(world.execute(&call, &probe_ix(&probe, vec![], &steps)));
+	assert!(message.contains("created by this call"), "{message}");
+	assert_eq!(world.host.supply_of(&fresh), None);
+
+	// Minting credits anyone; burning takes from the contract's own balance.
+	let call = world.call(&alice);
+	let steps = ProbeIx::Steps(vec![
+		ProbeIx::Mint { token: addr(&token), to: addr(&alice), amount: 100 },
+		ProbeIx::Mint { token: addr(&token), to: addr(&probe), amount: 50 },
+		ProbeIx::Burn { token: addr(&token), amount: 30 },
+	]);
+	let outcome = world
+		.execute(&call, &probe_ix(&probe, vec![], &steps))
+		.expect("mint and burn");
+	assert!(matches!(
+		&outcome.effects[..],
+		[Effect::Mint { .. }, Effect::Mint { .. }, Effect::Burn { amount, .. }] if *amount == big(30)
+	));
+	assert_eq!(world.balance(&alice, &token), big(100));
+	assert_eq!(world.balance(&probe, &token), big(20));
+	assert_eq!(world.host.supply_of(&token), Some(big(120)));
+
+	// A contract cannot burn more than it holds.
+	let call = world.call(&alice);
+	let burn = ProbeIx::Burn { token: addr(&token), amount: 21 };
+	assert!(matches!(world.execute(&call, &probe_ix(&probe, vec![], &burn)), Err(EngineError::Ledger { .. })));
+	assert_eq!(world.host.supply_of(&token), Some(big(120)));
+}
+
+#[test]
+fn contracts_administer_other_tokens_only_when_granted() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-probe");
+	let (alice, bob) = (world.alice.clone(), world.bob.clone());
+	let token = wusd();
+	world.host.set_supply(&token, 1_000u32);
+	let mint = ProbeIx::Mint { token: addr(&token), to: addr(&bob), amount: 5 };
+
+	// A token issued by a key holder: the contract has no say over it...
+	let call = world.call(&alice);
+	let message = ledger_error(world.execute(&call, &probe_ix(&probe, vec![], &mint)));
+	assert!(message.contains("no TOKEN_ADMIN_SUPPLY"), "{message}");
+
+	// ...until its owner grants it TOKEN_ADMIN_SUPPLY.
+	world.host.set_supply_admin(&probe, &token, true);
+	let call = world.call(&alice);
+	world
+		.execute(&call, &probe_ix(&probe, vec![], &mint))
+		.expect("mint once granted");
+	assert_eq!(world.balance(&bob, &token), big(5));
+	assert_eq!(world.host.supply_of(&token), Some(big(1_005)));
+
+	// A mint's recipient needs what a SEND's would.
+	world.host.set_access(&bob, &token, false);
+	let call = world.call(&alice);
+	let message = ledger_error(world.execute(&call, &probe_ix(&probe, vec![], &mint)));
+	assert!(message.contains("has no ACCESS"), "{message}");
+	assert_eq!(world.host.supply_of(&token), Some(big(1_005)));
 }

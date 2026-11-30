@@ -52,6 +52,9 @@ sBPF v3 calls a host function with the `call` instruction and the 32-bit Murmur3
 | `keeta_balance` | `0xdafdd171` | `uint64_t (const uint8_t account[34], const uint8_t token[34], uint8_t out[16])` |
 | `keeta_supply` | `0x08be8f54` | `uint64_t (const uint8_t token[34], uint8_t out[16])`, which returns `1` if the token exists and `0` otherwise |
 | `keeta_set_info` | `0x7945b65b` | `uint64_t (const uint64_t fields[6])`, three pairs of pointer and length: name, description, metadata |
+| `keeta_create_token` | `0xe4bf2167` | `uint64_t (const uint8_t nonce[32], const uint64_t fields[6], uint8_t out[34])`, which creates the token the contract and `nonce` name, owned by the contract, with the name, description and metadata in `fields`, and writes its address to `out` |
+| `keeta_mint` | `0xa3710166` | `uint64_t (const uint8_t token[34], const uint8_t to[34], const uint8_t amount[16])` |
+| `keeta_burn` | `0x2cd0ce9e` | `uint64_t (const uint8_t token[34], const uint8_t amount[16])`, which burns from the contract's own balance |
 | `keeta_invoke` | `0x36d95b13` | `uint64_t (const uint8_t contract[34], const uint64_t *metas, uint64_t count, const void *data, uint64_t data_len)`, where `metas` holds `count` pairs of account index and writable flag |
 
 The engine also provides the host functions that Solana's toolchain emits by itself. A C program uses them to implement the memory functions that the compiler calls.

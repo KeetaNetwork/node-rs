@@ -22,8 +22,9 @@
 //!   undone.
 //!
 //! Keeta's ledger is reached through host functions: [`send`] (with an
-//! `external` memo), [`balance`], [`supply`] and [`set_info`]. Each runs as
-//! the contract's own Keeta account, which also holds the funds callers
+//! `external` memo), [`balance`], [`supply`] and [`set_info`], and tokens
+//! are administered with [`create_token`], [`mint`] and [`burn`]. Each runs
+//! as the contract's own Keeta account, which also holds the funds callers
 //! attach. [`verify`] checks a Keeta account's signature, for data that
 //! comes from off the ledger (an anchor's signed quote, say).
 //!
@@ -57,7 +58,7 @@ pub mod text;
 
 pub use abi::{Address, StateId};
 pub use runtime::{
-	attribute, balance, invoke, log, report_panic, return_data, run, send, set_info, set_return_data, sha256, state_id,
-	supply, verify, Account, BumpAllocator, Context, ContractResult, Error, Fund,
+	attribute, balance, burn, create_token, invoke, log, mint, report_panic, return_data, run, send, set_info,
+	set_return_data, sha256, state_id, supply, verify, Account, BumpAllocator, Context, ContractResult, Error, Fund,
 };
 pub use text::Text;

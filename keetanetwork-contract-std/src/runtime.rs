@@ -489,6 +489,44 @@ pub fn set_info(name: &str, description: &str, metadata: &str) {
 	unsafe { sys::keeta_set_info(fields.as_ptr() as *const u8) };
 }
 
+/// Create a token owned by the contract, named `name`, and return its
+/// address: the one the contract and `nonce` name, so the same nonce always
+/// gives the same token, and creating it again fails the call. The token is
+/// open to everyone (its default permission is `ACCESS`), since a contract
+/// cannot grant permissions, and its supply starts at zero. Like any
+/// token's creator, the contract needs `TOKEN_ADMIN_CREATE` on the network,
+/// which networks usually grant everyone.
+///
+/// The contract can [`mint`] and [`burn`] it from the next staple on, once
+/// its creation is on the ledger.
+pub fn create_token(nonce: &[u8; 32], name: &str, description: &str, metadata: &str) -> Address {
+	let fields = slices([name.as_bytes(), description.as_bytes(), metadata.as_bytes()]);
+	let mut out = Address([0u8; crate::abi::ADDRESS_LEN]);
+	// SAFETY: `nonce` is 32 bytes; `fields` describes three live slices;
+	// `out` has room for an address.
+	unsafe { sys::keeta_create_token(nonce.as_ptr(), fields.as_ptr() as *const u8, out.0.as_mut_ptr()) };
+	out
+}
+
+/// Add `amount` to `token`'s supply and credit it to `to`, as a
+/// `TOKEN_ADMIN_SUPPLY` and a `SEND` from the token would. The contract
+/// needs `TOKEN_ADMIN_SUPPLY` on the token: it has it on tokens it created,
+/// and a token's owner can grant it.
+pub fn mint(token: &Address, to: &Address, amount: u128) {
+	let amount = amount.to_le_bytes();
+	// SAFETY: the addresses are ADDRESS_LEN bytes; `amount` is a u128.
+	unsafe { sys::keeta_mint(token.0.as_ptr(), to.0.as_ptr(), amount.as_ptr()) };
+}
+
+/// Take `amount` of `token` from the contract's own balance out of the
+/// token's supply. The contract needs `TOKEN_ADMIN_SUPPLY` on the token,
+/// as for [`mint`].
+pub fn burn(token: &Address, amount: u128) {
+	let amount = amount.to_le_bytes();
+	// SAFETY: as in `mint`.
+	unsafe { sys::keeta_burn(token.0.as_ptr(), amount.as_ptr()) };
+}
+
 /// Run `contract` with some of this invocation's accounts, given as
 /// `(index into ctx.accounts, writable)`. A writable account must be
 /// writable here too. The callee's caller is this contract. If the callee
@@ -950,6 +988,52 @@ mod tests {
 				"supply of 5",
 				"supply of 6",
 			]
+		);
+	}
+
+	#[test]
+	fn token_host_functions_pass_nonces_addresses_and_amounts() {
+		let (calls, host) = recording(
+			|symbol, args| match symbol {
+				syscall::CREATE_TOKEN => {
+					let table: Vec<u64> = bytes(args[1], 48)
+						.chunks_exact(8)
+						.map(|word| u64::from_le_bytes(word.try_into().unwrap()))
+						.collect();
+					let field =
+						|index: usize| String::from_utf8(bytes(table[index * 2], table[index * 2 + 1])).unwrap();
+					format!("create_token {} {} / {} / {}", bytes(args[0], 32)[0], field(0), field(1), field(2))
+				}
+				syscall::MINT => format!(
+					"mint {} to {} amount {}",
+					bytes(args[0], ADDRESS_LEN as u64)[0],
+					bytes(args[1], ADDRESS_LEN as u64)[0],
+					u128::from_le_bytes(bytes(args[2], 16).try_into().unwrap())
+				),
+				syscall::BURN => format!(
+					"burn {} amount {}",
+					bytes(args[0], ADDRESS_LEN as u64)[0],
+					u128::from_le_bytes(bytes(args[1], 16).try_into().unwrap())
+				),
+				_ => panic!("unexpected host call {symbol}"),
+			},
+			|symbol, args| {
+				if symbol == syscall::CREATE_TOKEN {
+					write(args[2], &address(9).0);
+				}
+				0
+			},
+		);
+		let token = with_host(host, || {
+			let token = create_token(&[4; 32], "Points", "Earned", "");
+			mint(&token, &address(3), 100);
+			burn(&token, 40);
+			token
+		});
+		assert_eq!(token, address(9));
+		assert_eq!(
+			*calls.borrow(),
+			["create_token 4 Points / Earned / ", "mint 9 to 3 amount 100", "burn 9 amount 40"]
 		);
 	}
 

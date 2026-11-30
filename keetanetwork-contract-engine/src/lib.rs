@@ -10,11 +10,11 @@
 //!   Account data is mapped into the contract's memory; a contract may
 //!   change only its own writable accounts, and contracts invoke each other
 //!   passing accounts on.
-//! - **Every effect is a Keeta operation.** Contracts send tokens and set
-//!   their account's info through host functions, held to the ledger's
-//!   permissions and field rules. A call's [`LedgerOutcome`] lists those
-//!   effects, with the state accounts it read and wrote, for the
-//!   representative to vote on and apply.
+//! - **Every effect is a Keeta operation.** Contracts send tokens, set their
+//!   account's info, and create, mint and burn tokens through host
+//!   functions, held to the ledger's permissions and field rules. A call's
+//!   [`LedgerOutcome`] lists those effects, with the state accounts it read
+//!   and wrote, for the representative to vote on and apply.
 //! - **State is the ledger's.** The engine reads through a [`Host`] and
 //!   changes nothing itself. [`MemoryHost`] keeps a ledger in memory, for
 //!   tests.
@@ -33,7 +33,7 @@ mod memory;
 mod overlay;
 mod vm;
 
-pub use address::{from_address, parse_account, to_address};
+pub use address::{from_address, parse_account, to_address, token_address};
 pub use engine::{
 	AccountMeta, Effect, Engine, EngineConfig, Event, Fund, Instruction, LedgerCall, LedgerOutcome, Log, StateAccess,
 	DEFAULT_MAX_CACHED_CODE_SIZE, DEFAULT_MAX_CODE_SIZE,

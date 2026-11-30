@@ -81,4 +81,23 @@ pub trait Host: Send + Sync {
 	/// The engine asks before each `SEND` a contract makes, and fails the
 	/// call on a refusal. Answer from the ledger as it is before the call.
 	fn send_refusal(&self, from: &str, to: &str, token: &str) -> HostResult<Option<String>>;
+
+	/// Why the ledger would refuse `account` changing `token`'s supply, or
+	/// `None` if it would accept it. Keeta requires `TOKEN_ADMIN_SUPPLY` on
+	/// the token, which its owner holds; a key-holding owner can also grant
+	/// it to a contract.
+	///
+	/// The engine asks before each mint and burn a contract makes, and fails
+	/// the call on a refusal. Answer from the ledger as it is before the
+	/// call, as for [`send_refusal`](Self::send_refusal): so a contract
+	/// cannot change the supply of a token in the staple that creates it.
+	fn supply_refusal(&self, account: &str, token: &str) -> HostResult<Option<String>>;
+
+	/// Why the ledger would refuse `account` creating a token, or `None` if
+	/// it would accept it. Keeta requires `TOKEN_ADMIN_CREATE` on the
+	/// network's address, which networks usually grant everyone by default.
+	///
+	/// The engine asks before each token a contract creates, and fails the
+	/// call on a refusal. Answer from the ledger as it is before the call.
+	fn create_token_refusal(&self, account: &str) -> HostResult<Option<String>>;
 }

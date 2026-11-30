@@ -81,6 +81,9 @@ syscalls! {
 	fn keeta_balance(account: *const u8, token: *const u8, out: *mut u8) -> u64 = syscall::BALANCE;
 	fn keeta_supply(token: *const u8, out: *mut u8) -> u64 = syscall::SUPPLY;
 	fn keeta_set_info(fields: *const u8) -> u64 = syscall::SET_INFO;
+	fn keeta_create_token(nonce: *const u8, fields: *const u8, out: *mut u8) -> u64 = syscall::CREATE_TOKEN;
+	fn keeta_mint(token: *const u8, to: *const u8, amount: *const u8) -> u64 = syscall::MINT;
+	fn keeta_burn(token: *const u8, amount: *const u8) -> u64 = syscall::BURN;
 	fn keeta_invoke(contract: *const u8, metas: *const u8, count: u64, data: *const u8, data_len: u64) -> u64 = syscall::INVOKE;
 	fn keeta_decimal(value: *const u8, signed: u64, out: *mut u8) -> u64 = syscall::DECIMAL;
 	fn keeta_panic(file: *const u8, len: u64, line: u64, column: u64) -> u64 = syscall::PANIC;

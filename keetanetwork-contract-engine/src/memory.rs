@@ -3,8 +3,10 @@
 //! [`MemoryHost::apply`] applies a call's [`LedgerOutcome`] the way the
 //! ledger does once the call's block is accepted: the caller's funds move
 //! to the contract, the contract's state accounts take their new data, and
-//! its `SEND`s and `SET_INFO` take effect. It checks that no balance goes
-//! negative and that each `SEND` passes [`Host::send_refusal`].
+//! its `SEND`s, `SET_INFO` and token administration take effect. It checks
+//! that no balance goes negative, that each `SEND` (and each mint's credit)
+//! passes [`Host::send_refusal`], and that each mint and burn passes
+//! [`Host::supply_refusal`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
@@ -30,6 +32,14 @@ struct Inner {
 	/// Storage accounts that let anyone hold tokens in them: every contract
 	/// unless [`MemoryHost::set_holdable`] says otherwise
 	holdable: BTreeSet<String>,
+	/// (account, token) pairs with `TOKEN_ADMIN_SUPPLY` on the token: a
+	/// token's creator, and accounts its owner granted it
+	supply_admins: BTreeSet<(String, String)>,
+	/// The info of tokens contracts created
+	token_infos: BTreeMap<String, AccountInfo>,
+	/// Accounts without `TOKEN_ADMIN_CREATE` on the network. Every other
+	/// account has it, as on a network whose default permission grants it.
+	no_token_creation: BTreeSet<String>,
 }
 
 impl Inner {
@@ -73,6 +83,69 @@ impl Inner {
 			return Some(format!("{to} does not let {from} hold tokens in it"));
 		}
 		None
+	}
+
+	fn supply_refusal(&self, account: &str, token: &str) -> Option<String> {
+		let admin = self
+			.supply_admins
+			.contains(&(account.to_string(), token.to_string()));
+		(!admin).then(|| format!("{account} has no TOKEN_ADMIN_SUPPLY on {token}"))
+	}
+
+	fn supply(&self, token: &str) -> HostResult<BigUint> {
+		self.supplies
+			.get(token)
+			.cloned()
+			.ok_or_else(|| HostError::new(format!("{token} is not a token")))
+	}
+
+	fn create_token_refusal(&self, account: &str) -> Option<String> {
+		self.no_token_creation
+			.contains(account)
+			.then(|| format!("{account} has no TOKEN_ADMIN_CREATE on the network"))
+	}
+
+	fn create_token(&mut self, contract: &str, token: &str, info: &AccountInfo) -> HostResult<()> {
+		if let Some(reason) = self.create_token_refusal(contract) {
+			return Err(HostError::new(reason));
+		}
+		if self.supplies.contains_key(token) {
+			return Err(HostError::new(format!("{token} exists already")));
+		}
+		self.supplies.insert(token.to_string(), BigUint::ZERO);
+		self.supply_admins
+			.insert((contract.to_string(), token.to_string()));
+		self.token_infos.insert(token.to_string(), info.clone());
+		Ok(())
+	}
+
+	fn mint(&mut self, contract: &str, token: &str, to: &str, amount: &BigUint) -> HostResult<()> {
+		if let Some(reason) = self
+			.supply_refusal(contract, token)
+			.or_else(|| self.send_refusal(token, to, token))
+		{
+			return Err(HostError::new(reason));
+		}
+		let supply = self.supply(token)? + amount;
+		self.supplies.insert(token.to_string(), supply);
+		let received = self.balance(to, token) + amount;
+		self.balances
+			.insert((to.to_string(), token.to_string()), received);
+		Ok(())
+	}
+
+	fn burn(&mut self, contract: &str, token: &str, amount: &BigUint) -> HostResult<()> {
+		if let Some(reason) = self.supply_refusal(contract, token) {
+			return Err(HostError::new(reason));
+		}
+		let (held, supply) = (self.balance(contract, token), self.supply(token)?);
+		if held < *amount || supply < *amount {
+			return Err(HostError::new(format!("{contract} cannot burn {amount} of {token}")));
+		}
+		self.balances
+			.insert((contract.to_string(), token.to_string()), held - amount);
+		self.supplies.insert(token.to_string(), supply - amount);
+		Ok(())
 	}
 }
 
@@ -133,6 +206,28 @@ impl MemoryHost {
 		}
 	}
 
+	/// Grant or revoke `account`'s `TOKEN_ADMIN_SUPPLY` on `token`, as the
+	/// token's owner can.
+	pub fn set_supply_admin(&self, account: &str, token: &str, admin: bool) {
+		let key = (account.to_string(), token.to_string());
+		let mut inner = self.lock();
+		if admin {
+			inner.supply_admins.insert(key);
+		} else {
+			inner.supply_admins.remove(&key);
+		}
+	}
+
+	/// Grant or revoke `account`'s `TOKEN_ADMIN_CREATE` on the network.
+	pub fn set_token_creation(&self, account: &str, allowed: bool) {
+		let mut inner = self.lock();
+		if allowed {
+			inner.no_token_creation.remove(account);
+		} else {
+			inner.no_token_creation.insert(account.to_string());
+		}
+	}
+
 	/// Whether the storage account `account` lets anyone hold tokens in it.
 	pub fn set_holdable(&self, account: &str, holdable: bool) {
 		let mut inner = self.lock();
@@ -177,6 +272,9 @@ impl MemoryHost {
 						.ok_or_else(|| HostError::new(format!("SET_INFO on {account}, which is not a contract")))?;
 					record.info = info.clone();
 				}
+				Effect::CreateToken { contract, token, info, .. } => next.create_token(contract, token, info)?,
+				Effect::Mint { contract, token, to, amount } => next.mint(contract, token, to, amount)?,
+				Effect::Burn { contract, token, amount } => next.burn(contract, token, amount)?,
 			}
 		}
 		*inner = next;
@@ -186,6 +284,16 @@ impl MemoryHost {
 	/// `account`'s balance of `token`.
 	pub fn balance_of(&self, account: &str, token: &str) -> BigUint {
 		self.lock().balance(account, token)
+	}
+
+	/// A token's supply, or `None` if there is no such token.
+	pub fn supply_of(&self, token: &str) -> Option<BigUint> {
+		self.lock().supplies.get(token).cloned()
+	}
+
+	/// The info of a token a contract created.
+	pub fn token_info_of(&self, token: &str) -> Option<AccountInfo> {
+		self.lock().token_infos.get(token).cloned()
 	}
 
 	/// A contract's account info.
@@ -234,5 +342,13 @@ impl Host for MemoryHost {
 
 	fn send_refusal(&self, from: &str, to: &str, token: &str) -> HostResult<Option<String>> {
 		Ok(self.lock().send_refusal(from, to, token))
+	}
+
+	fn supply_refusal(&self, account: &str, token: &str) -> HostResult<Option<String>> {
+		Ok(self.lock().supply_refusal(account, token))
+	}
+
+	fn create_token_refusal(&self, account: &str) -> HostResult<Option<String>> {
+		Ok(self.lock().create_token_refusal(account))
 	}
 }
