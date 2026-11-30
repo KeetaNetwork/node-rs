@@ -47,6 +47,7 @@ sBPF v3 calls a host function with the `call` instruction and the 32-bit Murmur3
 | `keeta_set_return_data` | `0xbdca821b` | `uint64_t (const void *data, uint64_t len)` |
 | `keeta_get_return_data` | `0xfb17285d` | `uint64_t (void *out, uint64_t max_len)`, which returns the full length |
 | `keeta_sha256` | `0x445ee599` | `uint64_t (const uint64_t *slices, uint64_t count, uint8_t out[32])`, where `slices` holds `count` pairs of pointer and length |
+| `keeta_verify` | `0xa5d1e2b5` | `uint64_t (const uint8_t signer[34], const uint64_t *slices, uint64_t count, const uint8_t *signature, uint64_t signature_len)`, which returns `1` if `signature` is `signer`'s signature of the slices' bytes (signed as Keeta's SDKs sign by default) and `0` otherwise, including for an identifier account and for a signature longer than 128 bytes |
 | `keeta_send` | `0xd36af16c` | `uint64_t (const uint8_t to[34], const uint8_t token[34], const uint8_t amount[16], const char *external, uint64_t external_len)` |
 | `keeta_balance` | `0xdafdd171` | `uint64_t (const uint8_t account[34], const uint8_t token[34], uint8_t out[16])` |
 | `keeta_supply` | `0x08be8f54` | `uint64_t (const uint8_t token[34], uint8_t out[16])`, which returns `1` if the token exists and `0` otherwise |

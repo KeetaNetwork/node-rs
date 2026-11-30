@@ -28,6 +28,15 @@ pub const ACCOUNT_WRITE: u64 = 1_000;
 /// A ledger effect: `SEND` or `SET_INFO`.
 pub const LEDGER: u64 = 1_000;
 
+/// Checking a signature, plus one unit per two bytes of message hashed.
+/// Solana's `secp256k1_recover` costs the same: a curve operation takes
+/// about as long as 25,000 interpreted instructions.
+pub const VERIFY: u64 = 25_000;
+
+/// Event attributes go into every vote on the call, as written state does,
+/// so their bytes cost the same: one unit per 8 bytes.
+pub const EVENT_BYTES_PER_UNIT: u64 = 8;
+
 /// Gas for handling `bytes` bytes of memory.
 pub fn bytes(bytes: usize) -> u64 {
 	bytes as u64 / BYTES_PER_UNIT
@@ -36,6 +45,16 @@ pub fn bytes(bytes: usize) -> u64 {
 /// Gas for hashing `bytes` bytes.
 pub fn sha256(bytes: usize) -> u64 {
 	SHA256 + bytes as u64 / 2
+}
+
+/// Gas for checking a signature of a `bytes`-byte message.
+pub fn verify(bytes: usize) -> u64 {
+	VERIFY + bytes as u64 / 2
+}
+
+/// Gas for `bytes` bytes of event attributes.
+pub fn event(bytes: usize) -> u64 {
+	bytes as u64 / EVENT_BYTES_PER_UNIT
 }
 
 /// Gas for loading an account of `bytes` bytes.

@@ -9,7 +9,7 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use keetanetwork_contract_std::abi::layout;
 use keetanetwork_contract_std::{
-	attribute, bail, entrypoint, invoke, log, return_data, send, set_info, set_return_data, Address, Context,
+	attribute, bail, entrypoint, invoke, log, return_data, send, set_info, set_return_data, verify, Address, Context,
 	ContractResult,
 };
 
@@ -45,6 +45,11 @@ pub enum Instruction {
 	SetInfo { name: String, description: String, metadata: String },
 	/// Run each instruction in turn.
 	Steps(Vec<Instruction>),
+	/// Add an attribute to this invocation's event.
+	Attribute { key: String, value: String },
+	/// Return `[1]` if `signature` is `signer`'s signature of the
+	/// concatenation of `message`, else `[0]`.
+	Verify { signer: Address, message: Vec<Vec<u8>>, signature: Vec<u8> },
 }
 
 /// What [`Instruction::Echo`] returns.
@@ -123,6 +128,11 @@ fn run(ctx: &mut Context, instruction: Instruction) -> ContractResult {
 		Instruction::Fail { message } => bail!(message),
 		Instruction::Send { to, token, amount } => send(&to, &token, amount, None),
 		Instruction::SetInfo { name, description, metadata } => set_info(&name, &description, &metadata),
+		Instruction::Attribute { key, value } => attribute(&key, value.as_str()),
+		Instruction::Verify { signer, message, signature } => {
+			let parts: Vec<&[u8]> = message.iter().map(Vec::as_slice).collect();
+			set_return_data(&[u8::from(verify(&signer, &parts, &signature))]);
+		}
 		Instruction::Steps(steps) => {
 			for step in steps {
 				run(ctx, step)?;

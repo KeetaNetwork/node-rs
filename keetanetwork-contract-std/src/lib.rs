@@ -24,7 +24,8 @@
 //! Keeta's ledger is reached through host functions: [`send`] (with an
 //! `external` memo), [`balance`], [`supply`] and [`set_info`]. Each runs as
 //! the contract's own Keeta account, which also holds the funds callers
-//! attach.
+//! attach. [`verify`] checks a Keeta account's signature, for data that
+//! comes from off the ledger (an anchor's signed quote, say).
 //!
 //! Every deploy pays by the byte, so the SDK keeps Rust's formatting code
 //! (`format!`, `Display`, about 30 KB) out of contracts: errors, attributes
@@ -57,6 +58,6 @@ pub mod text;
 pub use abi::{Address, StateId};
 pub use runtime::{
 	attribute, balance, invoke, log, report_panic, return_data, run, send, set_info, set_return_data, sha256, state_id,
-	supply, Account, BumpAllocator, Context, ContractResult, Error, Fund,
+	supply, verify, Account, BumpAllocator, Context, ContractResult, Error, Fund,
 };
 pub use text::Text;

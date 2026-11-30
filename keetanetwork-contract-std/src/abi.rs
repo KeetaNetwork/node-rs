@@ -81,6 +81,14 @@ pub const MAX_TEXT: usize = 4 * 1024;
 /// Most bytes [`syscall::DECIMAL`] writes: `i128::MIN` in decimal.
 pub const MAX_DECIMAL: usize = 40;
 
+/// Most bytes of event attributes (keys and values) one call may add, across
+/// every contract it runs. Each vote on the call carries them.
+pub const MAX_EVENT_BYTES: usize = 16 * 1024;
+
+/// Longest signature [`syscall::VERIFY`] reads. Keeta's signatures are 64
+/// bytes for every key type; anything longer is refused unread.
+pub const MAX_SIGNATURE: usize = 128;
+
 /// A 32-byte id naming one account within a contract's state.
 pub type StateId = [u8; 32];
 
@@ -220,6 +228,13 @@ pub mod syscall {
 	/// `(slices_ptr, count, out_ptr)`: SHA-256 of `count` `(ptr: u64, len:
 	/// u64)` slices, written to 32 bytes at `out_ptr`.
 	pub const SHA256: &str = "keeta_sha256";
+	/// `(signer, slices_ptr, count, signature_ptr, signature_len) -> 1 | 0`:
+	/// whether `signature` is `signer`'s signature of the concatenation of
+	/// `count` `(ptr: u64, len: u64)` slices, as Keeta's SDKs sign data by
+	/// default (`account.sign(data)`: SHA3-256, then the key's algorithm).
+	/// 0 for any signature that does not verify, one of the wrong length,
+	/// and a signer with no key (an identifier account).
+	pub const VERIFY: &str = "keeta_verify";
 	/// `(to, token, amount, external_ptr, external_len)`: `SEND` from the
 	/// contract's account. `external_len` 0 means no `external`.
 	pub const SEND: &str = "keeta_send";
@@ -264,6 +279,7 @@ pub mod syscall {
 		SET_RETURN_DATA,
 		GET_RETURN_DATA,
 		SHA256,
+		VERIFY,
 		SEND,
 		BALANCE,
 		SUPPLY,

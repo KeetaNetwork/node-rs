@@ -388,30 +388,54 @@ pub fn return_data() -> Vec<u8> {
 	buffer
 }
 
+/// Call `f` with the `(ptr, len)` table host functions take for `parts`,
+/// and its length. Up to eight parts (as seeds usually are) are described
+/// on the stack, so the never-freed heap is spared.
+#[cfg_attr(not(target_os = "solana"), allow(dead_code))]
+fn with_slice_table<R>(parts: &[&[u8]], f: impl FnOnce(*const u8, u64) -> R) -> R {
+	const ON_STACK: usize = 8;
+	let mut stack = [[0u64; 2]; ON_STACK];
+	let heap: Vec<[u64; 2]>;
+	let table: &[[u64; 2]] = if parts.len() <= ON_STACK {
+		for (slice, part) in stack.iter_mut().zip(parts) {
+			*slice = [part.as_ptr() as u64, part.len() as u64];
+		}
+		&stack[..parts.len()]
+	} else {
+		heap = parts
+			.iter()
+			.map(|part| [part.as_ptr() as u64, part.len() as u64])
+			.collect();
+		&heap
+	};
+	f(table.as_ptr() as *const u8, table.len() as u64)
+}
+
+/// Whether `signature` is `signer`'s signature of the concatenation of
+/// `message`'s parts, as Keeta's SDKs sign data by default
+/// (`account.sign(data)`). A signature that does not verify, one of the
+/// wrong length, and a signer with no key (an identifier account) give
+/// `false`. At most 64 parts.
+///
+/// This is how a contract trusts data from off the ledger, such as an
+/// anchor's quote: the caller passes it with the anchor's signature, and
+/// the contract checks it against the anchor's address it keeps.
+pub fn verify(signer: &Address, message: &[&[u8]], signature: &[u8]) -> bool {
+	// SAFETY: the address is ADDRESS_LEN bytes; the table describes
+	// `message`; the pointer and length describe `signature`.
+	with_slice_table(message, |table, count| unsafe {
+		sys::keeta_verify(signer.0.as_ptr(), table, count, signature.as_ptr(), signature.len() as u64)
+	}) == 1
+}
+
 /// SHA-256 of the concatenation of `parts`. Off-chain it is computed
 /// directly, so clients can use contracts' account-naming helpers.
 pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 	#[cfg(target_os = "solana")]
 	{
-		// Up to eight parts (as seeds usually are) described on the stack.
-		const ON_STACK: usize = 8;
-		let mut stack = [[0u64; 2]; ON_STACK];
-		let heap: Vec<[u64; 2]>;
-		let slices: &[[u64; 2]] = if parts.len() <= ON_STACK {
-			for (slice, part) in stack.iter_mut().zip(parts) {
-				*slice = [part.as_ptr() as u64, part.len() as u64];
-			}
-			&stack[..parts.len()]
-		} else {
-			heap = parts
-				.iter()
-				.map(|part| [part.as_ptr() as u64, part.len() as u64])
-				.collect();
-			&heap
-		};
 		let mut out = [0u8; 32];
-		// SAFETY: `slices` describes `parts`; `out` has room for 32 bytes.
-		unsafe { sys::keeta_sha256(slices.as_ptr() as *const u8, slices.len() as u64, out.as_mut_ptr()) };
+		// SAFETY: the table describes `parts`; `out` has room for 32 bytes.
+		with_slice_table(parts, |table, count| unsafe { sys::keeta_sha256(table, count, out.as_mut_ptr()) });
 		out
 	}
 	#[cfg(not(target_os = "solana"))]

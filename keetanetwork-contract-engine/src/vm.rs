@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use keetanetwork_account::KeyPairType;
+use keetanetwork_account::{AccountVerifier, KeyPairType};
 use keetanetwork_block::{TextRule, ValidationConfig};
 use keetanetwork_contract_std::abi::{self, layout, syscall, Address, StateId, ADDRESS_LEN, ADDRESS_SLOT};
 use num_bigint::{BigInt, BigUint};
@@ -32,7 +32,7 @@ use solana_sbpf::program::{BuiltinProgram, SBPFVersion};
 use solana_sbpf::verifier::RequisiteVerifier;
 use solana_sbpf::vm::{CallFrame, Config, ContextObject, EbpfVm, ExecutionMode};
 
-use crate::address::{from_address, parse_account_of, to_address};
+use crate::address::{from_address, parse_account, parse_account_of, to_address};
 use crate::code_cache::CodeCache;
 use crate::engine::{AccountMeta, EngineConfig, Event, Fund, Log};
 use crate::error::{ledger, EngineError};
@@ -132,6 +132,8 @@ pub(crate) struct Session {
 	time_millis: i64,
 	overlay: Mutex<Overlay>,
 	pub(crate) events: Mutex<Vec<Event>>,
+	/// Bytes of event attributes added so far, by every invocation
+	event_bytes: Mutex<usize>,
 	pub(crate) logs: Mutex<Vec<Log>>,
 	/// Contracts currently running, outermost first
 	stack: Mutex<Vec<String>>,
@@ -145,6 +147,7 @@ impl Session {
 			time_millis,
 			overlay: Mutex::default(),
 			events: Mutex::default(),
+			event_bytes: Mutex::default(),
 			logs: Mutex::default(),
 			stack: Mutex::default(),
 		}
@@ -704,12 +707,21 @@ impl Invocation {
 	}
 
 	fn attribute(&mut self, key: u64, key_len: u64, value: u64, value_len: u64, _: u64) -> Result<u64, EngineError> {
-		self.charge(gas::SYSCALL + gas::bytes((key_len + value_len) as usize))?;
+		let len = key_len.saturating_add(value_len);
+		self.charge(gas::SYSCALL + gas::event(len as usize))?;
 		let key = self.read_text(key, key_len, "attribute key")?;
 		if key.is_empty() || key.starts_with('_') {
 			return Err(EngineError::Contract { message: format!("attribute key {key:?} is empty or reserved") });
 		}
 		let value = self.read_text(value, value_len, "attribute value")?;
+		let mut total = self.session.event_bytes.lock().expect("event bytes lock");
+		*total += key.len() + value.len();
+		if *total > abi::MAX_EVENT_BYTES {
+			return Err(EngineError::Contract {
+				message: format!("a call's event attributes may add up to {} bytes", abi::MAX_EVENT_BYTES),
+			});
+		}
+		drop(total);
 		self.attributes.push((key, value));
 		Ok(0)
 	}
@@ -753,6 +765,37 @@ impl Invocation {
 		}
 		self.write(out, &hasher.finalize())?;
 		Ok(0)
+	}
+
+	/// 1 if `signature` is `signer`'s signature of the slices' bytes, as
+	/// Keeta's SDKs sign by default (SHA3-256, then the key's algorithm),
+	/// else 0. An address that is not one aborts the call, as for any host
+	/// function.
+	fn verify(
+		&mut self,
+		signer: u64,
+		slices: u64,
+		count: u64,
+		signature: u64,
+		signature_len: u64,
+	) -> Result<u64, EngineError> {
+		// Charge for the bytes before copying any of them.
+		let table = self.read_slice_table(slices, count)?;
+		let total = table
+			.iter()
+			.fold(0u64, |total, (_, len)| total.saturating_add(*len));
+		self.charge(gas::SYSCALL + gas::verify(total as usize))?;
+		let signer = parse_account(&self.read_address(signer)?)?;
+		if signature_len as usize > abi::MAX_SIGNATURE {
+			return Ok(0);
+		}
+		let signature = self.read(signature, signature_len)?;
+		let mut message = Vec::with_capacity(total as usize);
+		for (ptr, len) in table {
+			message.extend_from_slice(&self.read(ptr, len)?);
+		}
+		// Identifier accounts have no key: their `verify` always refuses.
+		Ok(u64::from(signer.verify(&message, &signature, None).is_ok()))
 	}
 
 	fn send(&mut self, to: u64, token: u64, amount: u64, external: u64, external_len: u64) -> Result<u64, EngineError> {
@@ -933,6 +976,7 @@ host_functions! {
 	SetReturnDataCall => set_return_data,
 	GetReturnDataCall => get_return_data,
 	Sha256Call => sha256,
+	VerifyCall => verify,
 	SendCall => send,
 	BalanceCall => balance,
 	SupplyCall => supply,
@@ -983,6 +1027,9 @@ fn register_host_functions(loader: &mut BuiltinProgram<Invocation>) -> Result<()
 		.map_err(failed)?;
 	loader
 		.register_definition::<Sha256Call>(syscall::SHA256)
+		.map_err(failed)?;
+	loader
+		.register_definition::<VerifyCall>(syscall::VERIFY)
 		.map_err(failed)?;
 	loader
 		.register_definition::<SendCall>(syscall::SEND)

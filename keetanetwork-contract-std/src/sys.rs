@@ -76,6 +76,7 @@ syscalls! {
 	fn keeta_set_return_data(ptr: *const u8, len: u64) -> u64 = syscall::SET_RETURN_DATA;
 	fn keeta_get_return_data(ptr: *mut u8, max_len: u64) -> u64 = syscall::GET_RETURN_DATA;
 	fn keeta_sha256(slices: *const u8, count: u64, out: *mut u8) -> u64 = syscall::SHA256;
+	fn keeta_verify(signer: *const u8, slices: *const u8, count: u64, signature: *const u8, signature_len: u64) -> u64 = syscall::VERIFY;
 	fn keeta_send(to: *const u8, token: *const u8, amount: *const u8, external: *const u8, external_len: u64) -> u64 = syscall::SEND;
 	fn keeta_balance(account: *const u8, token: *const u8, out: *mut u8) -> u64 = syscall::BALANCE;
 	fn keeta_supply(token: *const u8, out: *mut u8) -> u64 = syscall::SUPPLY;

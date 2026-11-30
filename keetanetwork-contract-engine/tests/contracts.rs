@@ -1122,3 +1122,127 @@ fn execution_is_deterministic() {
 	};
 	assert_eq!(run(), run());
 }
+
+// ---------------------------------------------------------------------------
+// Signatures and events: how contracts take in data from off the ledger
+// ---------------------------------------------------------------------------
+
+use keetanetwork_account::account::AccountSigner;
+use keetanetwork_account::doc_utils::{
+	create_ed25519_test_keys, create_secp256k1_test_keys, create_secp256r1_test_keys,
+};
+use keetanetwork_account::GenericAccount;
+
+/// Whether the probe finds `signature` to be `signer`'s, of `message`'s parts.
+fn probe_verifies(world: &World, probe: &str, signer: &str, message: &[&[u8]], signature: &[u8]) -> bool {
+	let verify = ProbeIx::Verify {
+		signer: addr(signer),
+		message: message.iter().map(|part| part.to_vec()).collect(),
+		signature: signature.to_vec(),
+	};
+	let call = Call { caller: world.alice.clone(), funds: Vec::new(), gas_limit: GAS_LIMIT };
+	let outcome = world
+		.engine
+		.run_ledger_call(world.host.clone(), &world.ledger_call(&call, &probe_ix(probe, vec![], &verify)))
+		.expect("verify");
+	match outcome.data.as_deref() {
+		Some([1]) => true,
+		Some([0]) => false,
+		other => panic!("unexpected verify result {other:?}"),
+	}
+}
+
+#[test]
+fn contracts_check_signatures_of_every_key_type() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-probe");
+	let signers: Vec<GenericAccount> = vec![
+		create_ed25519_test_keys(Some(&[41; 32])).2.into(),
+		create_secp256k1_test_keys(Some(&[42; 32])).2.into(),
+		create_secp256r1_test_keys(Some(&[43; 32])).2.into(),
+	];
+	let quote = b"quote:USD/EUR:0.92:expires:1767225900000";
+	for signer in &signers {
+		let address = signer.to_string();
+		let signature = signer.sign(quote, None).expect("sign");
+		// Signed as Keeta's SDKs sign by default, in one part or several.
+		assert!(probe_verifies(&world, &probe, &address, &[quote], &signature), "{address}");
+		assert!(probe_verifies(&world, &probe, &address, &[&quote[..6], &quote[6..]], &signature), "{address}");
+
+		// Another message, another signer, or a damaged signature does not verify.
+		assert!(!probe_verifies(&world, &probe, &address, &[b"quote:USD/EUR:0.99"], &signature));
+		let other = create_ed25519_test_keys(Some(&[44; 32])).2.to_string();
+		assert!(!probe_verifies(&world, &probe, &other, &[quote], &signature));
+		let mut flipped = signature.clone();
+		flipped[10] ^= 1;
+		assert!(!probe_verifies(&world, &probe, &address, &[quote], &flipped));
+		assert!(!probe_verifies(&world, &probe, &address, &[quote], &signature[..63]));
+		assert!(!probe_verifies(&world, &probe, &address, &[quote], &[0u8; 64]));
+		assert!(!probe_verifies(&world, &probe, &address, &[quote], &[0xffu8; 64]));
+		// Longer than any Keeta signature: refused without reading it.
+		assert!(!probe_verifies(&world, &probe, &address, &[quote], &[7u8; 200]));
+	}
+
+	// Identifier accounts have no key, so nothing verifies as theirs.
+	let token = native_token();
+	assert!(!probe_verifies(&world, &probe, &token, &[quote], &[0u8; 64]));
+}
+
+#[test]
+fn checking_a_signature_costs_gas() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-probe");
+	let signer: GenericAccount = create_ed25519_test_keys(Some(&[45; 32])).2.into();
+	let signature = signer.sign(b"quote", None).expect("sign");
+	let alice = world.alice.clone();
+	let verify = probe_ix(
+		&probe,
+		vec![],
+		&ProbeIx::Verify { signer: addr(&signer.to_string()), message: vec![b"quote".to_vec()], signature },
+	);
+
+	let call = world.call(&alice);
+	let checked = world.execute(&call, &verify).expect("verify");
+	assert_eq!(checked.data.as_deref(), Some(&[1u8][..]));
+	assert!(checked.gas_used > 25_000, "{}", checked.gas_used);
+
+	// Gas is charged before any curve arithmetic, so a call cannot check
+	// signatures for free.
+	let call = world.call(&alice).with_gas_limit(20_000);
+	assert!(matches!(world.execute(&call, &verify), Err(EngineError::OutOfGas)));
+}
+
+#[test]
+fn a_calls_event_attributes_are_capped() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-probe");
+	let other = world.deploy("keeta-probe");
+	let alice = world.alice.clone();
+	let attribute = |key: &str| ProbeIx::Attribute { key: key.into(), value: "x".repeat(4_000) };
+
+	// Four of 4,001 bytes fit in the 16 KiB a call may add.
+	let call = world.call(&alice);
+	let steps = ProbeIx::Steps(vec![attribute("a"), attribute("b"), attribute("c"), attribute("d")]);
+	let outcome = world
+		.execute(&call, &probe_ix(&probe, vec![], &steps))
+		.expect("four attributes");
+	assert_eq!(outcome.events[0].attributes.len(), 4);
+	assert!(outcome.gas_used > 4 * 4_001 / 8, "{}", outcome.gas_used);
+
+	// A fifth does not, whichever contract adds it.
+	let call = world.call(&alice);
+	let steps = ProbeIx::Steps(vec![attribute("a"), attribute("b"), attribute("c"), attribute("d"), attribute("e")]);
+	let message = contract_error(world.execute(&call, &probe_ix(&probe, vec![], &steps)));
+	assert_eq!(message, "a call's event attributes may add up to 16384 bytes");
+
+	let call = world.call(&alice);
+	let steps = ProbeIx::Steps(vec![
+		attribute("a"),
+		attribute("b"),
+		attribute("c"),
+		attribute("d"),
+		invoke(&other, vec![], &attribute("e"), None),
+	]);
+	let message = contract_error(world.execute(&call, &probe_ix(&probe, vec![], &steps)));
+	assert_eq!(message, "a call's event attributes may add up to 16384 bytes");
+}
