@@ -80,7 +80,11 @@ impl Overlay {
 	) -> Result<(), EngineError> {
 		let held = self.balance(host, account, token)?;
 		if held < *amount {
-			return Err(ledger(format!("{account} holds {held} of {token}, needs {amount}")));
+			// Not the balance held: the message is part of the call's outcome,
+			// which every representative must give byte for byte, and one
+			// that has applied a payment the others have not yet would show
+			// another number for the same failure
+			return Err(ledger(format!("{account} does not hold {amount} of {token}")));
 		}
 		self.balances
 			.insert((account.to_string(), token.to_string()), held - amount);

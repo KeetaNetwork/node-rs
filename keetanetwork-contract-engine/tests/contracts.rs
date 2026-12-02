@@ -717,6 +717,25 @@ fn a_contract_sees_its_caller_the_time_its_funds_and_its_accounts() {
 }
 
 #[test]
+fn a_call_its_caller_cannot_fund_fails_the_same_whatever_the_caller_holds() {
+	// The failure is part of the outcome every representative must give byte for byte, so it names what was
+	// asked, never the balance one representative read: another, not yet caught up, may read another.
+	let mut world = World::new();
+	let kta = native_token();
+	let probe = world.deploy("keeta-probe");
+	let bob = world.bob.clone();
+	let echo = probe_ix(&probe, vec![], &ProbeIx::Echo);
+	let mut messages = Vec::new();
+	for held in [0u32, 3u32] {
+		world.host.credit(&bob, &kta, held);
+		let call = world.call(&bob).with_funds([Fund::new(&kta, 7u32)]);
+		messages.push(ledger_error(world.execute(&call, &echo)));
+	}
+	assert_eq!(messages[0], messages[1]);
+	assert_eq!(messages[0], format!("{bob} does not hold 7 of {kta}"));
+}
+
+#[test]
 fn a_call_reports_what_it_read_and_wrote() {
 	let (mut world, pet, shop) = pet_world();
 	let bob = world.bob.clone();
