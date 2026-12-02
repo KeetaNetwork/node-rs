@@ -148,6 +148,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keeta-tip-jar"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "keetanetwork-contract-std",
+]
+
+[[package]]
 name = "keetanetwork-contract-std"
 version = "0.1.0"
 dependencies = [

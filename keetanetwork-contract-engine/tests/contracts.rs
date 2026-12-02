@@ -575,6 +575,89 @@ fn escrow_refunds_only_after_expiry() {
 }
 
 // ---------------------------------------------------------------------------
+// The tip jar: the demo contract
+// ---------------------------------------------------------------------------
+
+use keeta_tip_jar::{Instruction as JarIx, Jar};
+
+fn jar_ix(jar: &str, instruction: &JarIx) -> Instruction {
+	let account = match instruction {
+		JarIx::Show => AccountMeta::readonly(jar, keeta_tip_jar::jar_id()),
+		_ => AccountMeta::writable(jar, keeta_tip_jar::jar_id()),
+	};
+	Instruction::new(jar, vec![account], data(instruction))
+}
+
+#[test]
+fn a_tip_jar_collects_tips_for_its_owner() {
+	let mut world = World::new();
+	let kta = native_token();
+	let (alice, bob, carol) = (world.alice.clone(), world.bob.clone(), world.carol.clone());
+	world.host.credit(&bob, &kta, 1_000u32);
+	world.host.credit(&carol, &kta, 1_000u32);
+	let jar = world.deploy("keeta-tip-jar");
+
+	// Alice opens the jar, so she owns it.
+	let call = world.call(&alice);
+	world.execute(&call, &jar_ix(&jar, &JarIx::Open)).expect("open");
+	let call = world.call(&bob);
+	let message = contract_error(world.execute(&call, &jar_ix(&jar, &JarIx::Open)));
+	assert!(message.contains("already open"), "{message}");
+
+	// Bob and carol tip; a tip needs tokens attached.
+	let call = world.call(&bob);
+	let message = contract_error(world.execute(&call, &jar_ix(&jar, &JarIx::Tip { message: "hi".into() })));
+	assert!(message.contains("attach some tokens"), "{message}");
+	let call = world.call(&bob).with_funds([Fund::new(&kta, 100u32)]);
+	world
+		.execute(&call, &jar_ix(&jar, &JarIx::Tip { message: "great demo".into() }))
+		.expect("bob tips");
+	let call = world.call(&carol).with_funds([Fund::new(&kta, 250u32)]);
+	world
+		.execute(&call, &jar_ix(&jar, &JarIx::Tip { message: "thanks!".into() }))
+		.expect("carol tips");
+
+	let shown: Jar = world.view(&jar_ix(&jar, &JarIx::Show));
+	assert_eq!(shown.owner, addr(&alice));
+	assert_eq!(shown.tips, 2);
+	assert_eq!(shown.holdings, vec![(addr(&kta), 350)]);
+	assert_eq!(shown.last_message, "thanks!");
+	assert_eq!(shown.last_tipper, Some(addr(&carol)));
+	assert_eq!(world.balance(&jar, &kta), big(350));
+
+	// Only alice can withdraw, and it empties the jar into her account.
+	let call = world.call(&bob);
+	let message = contract_error(world.execute(&call, &jar_ix(&jar, &JarIx::Withdraw)));
+	assert!(message.contains("only the owner"), "{message}");
+	let call = world.call(&alice);
+	world
+		.execute(&call, &jar_ix(&jar, &JarIx::Withdraw))
+		.expect("withdraw");
+	assert_eq!(world.balance(&alice, &kta), big(350));
+	assert_eq!(world.balance(&jar, &kta), big(0));
+	let shown: Jar = world.view(&jar_ix(&jar, &JarIx::Show));
+	assert!(shown.holdings.is_empty());
+	assert_eq!(shown.tips, 2);
+}
+
+/// The jar's client (`keeta-tip-jar/client/jar.mjs`) encodes and decodes with
+/// `keeta-tip-jar/interface.json`, so it must say what `contract_interface`
+/// says. `UPDATE_INTERFACE=1` rewrites it.
+#[test]
+fn the_tip_jars_interface_file_is_current() {
+	let path = contracts_dir().join("keeta-tip-jar/interface.json");
+	let current: serde_json::Value =
+		serde_json::from_str(&keeta_tip_jar::contract_interface().to_json()).expect("the interface is JSON");
+	if std::env::var_os("UPDATE_INTERFACE").is_some() {
+		let pretty = serde_json::to_string_pretty(&current).expect("JSON");
+		std::fs::write(&path, pretty + "\n").expect("writing interface.json");
+	}
+	let saved = std::fs::read_to_string(&path).expect("reading interface.json");
+	let saved: serde_json::Value = serde_json::from_str(&saved).expect("interface.json is JSON");
+	assert_eq!(saved, current, "interface.json is out of date: rerun with UPDATE_INTERFACE=1");
+}
+
+// ---------------------------------------------------------------------------
 // The account model
 // ---------------------------------------------------------------------------
 

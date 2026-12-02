@@ -1530,6 +1530,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keeta-tip-jar"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "keetanetwork-contract-std",
+]
+
+[[package]]
 name = "keetanetwork-account"
 version = "0.4.0"
 dependencies = [
@@ -1690,10 +1698,12 @@ dependencies = [
  "keeta-pet",
  "keeta-pet-shop",
  "keeta-probe",
+ "keeta-tip-jar",
  "keetanetwork-account",
  "keetanetwork-block",
  "keetanetwork-contract-std",
  "num-bigint",
+ "serde_json",
  "sha2",
  "snafu",
  "solana-sbpf",

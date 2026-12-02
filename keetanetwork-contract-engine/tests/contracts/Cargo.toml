@@ -13,7 +13,7 @@
 # the contracts spell out their package fields rather than inheriting them.
 [workspace]
 resolver = "2"
-members = ["keeta-escrow", "keeta-pet", "keeta-pet-shop", "keeta-probe"]
+members = ["keeta-escrow", "keeta-pet", "keeta-pet-shop", "keeta-probe", "keeta-tip-jar"]
 
 [profile.release]
 opt-level = 3

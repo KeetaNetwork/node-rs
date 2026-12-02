@@ -24,9 +24,12 @@ snafu = { workspace = true, features = ["std"] }
 [dev-dependencies]
 keetanetwork-block = { workspace = true, features = ["std", "rasn", "testing"] }
 borsh = "1"
+# The tip jar's interface file, compared as JSON.
+serde_json = { workspace = true }
 # The example contracts, built for the host: the tests use their own
 # instruction and state types, and their account-naming helpers.
 keeta-escrow = { path = "tests/contracts/keeta-escrow" }
 keeta-pet = { path = "tests/contracts/keeta-pet" }
 keeta-pet-shop = { path = "tests/contracts/keeta-pet-shop" }
 keeta-probe = { path = "tests/contracts/keeta-probe" }
+keeta-tip-jar = { path = "tests/contracts/keeta-tip-jar" }

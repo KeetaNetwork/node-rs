@@ -1,0 +1,10 @@
+{
+	"name": "keeta-tip-jar-client",
+	"private": true,
+	"type": "module",
+	"description": "Deploy, call and read the tip jar contract",
+	"bin": { "jar": "./jar.mjs" },
+	"dependencies": {
+		"@keetanetwork/anchor": "*"
+	}
+}
