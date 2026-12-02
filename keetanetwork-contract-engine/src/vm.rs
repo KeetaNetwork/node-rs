@@ -36,6 +36,9 @@ use crate::address::{from_address, parse_account, parse_account_of, to_address, 
 use crate::code_cache::CodeCache;
 use crate::engine::{AccountMeta, EngineConfig, Event, Fund, Log};
 use crate::error::{ledger, EngineError};
+
+/// Most bytes of log messages a call keeps, across every contract it runs
+pub(crate) const MAX_LOG_BYTES: usize = 16 * 1024;
 use crate::gas;
 use crate::host::{AccountInfo, CodeHash, Host};
 use crate::overlay::Overlay;
@@ -135,6 +138,8 @@ pub(crate) struct Session {
 	/// Bytes of event attributes added so far, by every invocation
 	event_bytes: Mutex<usize>,
 	pub(crate) logs: Mutex<Vec<Log>>,
+	/// Bytes of log messages kept so far, by every invocation
+	log_bytes: Mutex<usize>,
 	/// Contracts currently running, outermost first
 	stack: Mutex<Vec<String>>,
 }
@@ -149,6 +154,7 @@ impl Session {
 			events: Mutex::default(),
 			event_bytes: Mutex::default(),
 			logs: Mutex::default(),
+			log_bytes: Mutex::default(),
 			stack: Mutex::default(),
 		}
 	}
@@ -697,6 +703,16 @@ impl Invocation {
 	fn log(&mut self, address: u64, len: u64, _: u64, _: u64, _: u64) -> Result<u64, EngineError> {
 		self.charge(gas::SYSCALL + gas::bytes(len as usize))?;
 		let len = len.min(abi::MAX_TEXT as u64);
+		// Logs are for whoever runs the call (a simulation, say): no vote
+		// carries them. Past MAX_LOG_BYTES a call's lines are charged for but
+		// not kept, so one call cannot make the node running it hold and pass
+		// on more than that.
+		let mut kept = self.session.log_bytes.lock().expect("log bytes lock");
+		if *kept + len as usize > MAX_LOG_BYTES {
+			return Ok(0);
+		}
+		*kept += len as usize;
+		drop(kept);
 		let message = String::from_utf8_lossy(&self.read(address, len)?).into_owned();
 		self.session
 			.logs

@@ -736,6 +736,22 @@ fn a_call_its_caller_cannot_fund_fails_the_same_whatever_the_caller_holds() {
 }
 
 #[test]
+fn a_call_keeps_a_bounded_amount_of_log() {
+	// Each Echo logs "echo": 5,000 of them would be 20,000 bytes, and a call keeps 16 KiB, across every contract it
+	// runs. One probe invokes another 100 times, 50 echoes each (one invocation's heap holds no more steps).
+	let mut world = World::new();
+	let probe = world.deploy("keeta-probe");
+	let other = world.deploy("keeta-probe");
+	let inner = data(&ProbeIx::Steps(vec![ProbeIx::Echo; 50]));
+	let invoke = ProbeIx::Invoke { target: addr(&other), accounts: vec![], data: inner, report: None };
+	let echoes = probe_ix(&probe, vec![], &ProbeIx::Steps(vec![invoke; 100]));
+	let call = world.call(&world.bob.clone()).with_gas_limit(10_000_000);
+	let outcome = world.execute(&call, &echoes).expect("echoes");
+	assert_eq!(outcome.logs.len(), 16 * 1024 / 4);
+	assert!(outcome.logs.iter().all(|log| log.message == "echo"));
+}
+
+#[test]
 fn a_call_reports_what_it_read_and_wrote() {
 	let (mut world, pet, shop) = pet_world();
 	let bob = world.bob.clone();
