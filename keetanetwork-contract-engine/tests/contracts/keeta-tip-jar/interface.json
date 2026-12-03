@@ -1,0 +1,148 @@
+{
+  "accounts": [
+    {
+      "name": "jar",
+      "seeds": [
+        {
+          "bytes": "6a6172"
+        }
+      ],
+      "type": "Jar"
+    }
+  ],
+  "format": "keeta-contract-interface",
+  "instruction": "Instruction",
+  "name": "keeta-tip-jar",
+  "types": {
+    "()": {
+      "kind": "primitive",
+      "size": 0
+    },
+    "(Address, u128)": {
+      "elements": [
+        "Address",
+        "u128"
+      ],
+      "kind": "tuple"
+    },
+    "Address": {
+      "kind": "address"
+    },
+    "Instruction": {
+      "kind": "enum",
+      "tagWidth": 1,
+      "variants": [
+        {
+          "discriminant": 0,
+          "name": "Open",
+          "type": "Instruction__Open"
+        },
+        {
+          "discriminant": 1,
+          "name": "Tip",
+          "type": "Instruction__Tip"
+        },
+        {
+          "discriminant": 2,
+          "name": "Withdraw",
+          "type": "Instruction__Withdraw"
+        },
+        {
+          "discriminant": 3,
+          "name": "Show",
+          "type": "Instruction__Show"
+        }
+      ]
+    },
+    "Instruction__Open": {
+      "fields": [],
+      "kind": "struct"
+    },
+    "Instruction__Show": {
+      "fields": [],
+      "kind": "struct"
+    },
+    "Instruction__Tip": {
+      "fields": [
+        {
+          "name": "message",
+          "type": "String"
+        }
+      ],
+      "kind": "struct"
+    },
+    "Instruction__Withdraw": {
+      "fields": [],
+      "kind": "struct"
+    },
+    "Jar": {
+      "fields": [
+        {
+          "name": "owner",
+          "type": "Address"
+        },
+        {
+          "name": "tips",
+          "type": "u64"
+        },
+        {
+          "name": "holdings",
+          "type": "Vec<(Address, u128)>"
+        },
+        {
+          "name": "last_message",
+          "type": "String"
+        },
+        {
+          "name": "last_tipper",
+          "type": "Option<Address>"
+        }
+      ],
+      "kind": "struct"
+    },
+    "Option<Address>": {
+      "kind": "enum",
+      "tagWidth": 1,
+      "variants": [
+        {
+          "discriminant": 0,
+          "name": "None",
+          "type": "()"
+        },
+        {
+          "discriminant": 1,
+          "name": "Some",
+          "type": "Address"
+        }
+      ]
+    },
+    "String": {
+      "elements": "u8",
+      "kind": "sequence",
+      "lengthWidth": 4
+    },
+    "Vec<(Address, u128)>": {
+      "elements": "(Address, u128)",
+      "kind": "sequence",
+      "lengthWidth": 4
+    },
+    "u128": {
+      "kind": "primitive",
+      "size": 16
+    },
+    "u64": {
+      "kind": "primitive",
+      "size": 8
+    },
+    "u8": {
+      "kind": "primitive",
+      "size": 1
+    }
+  },
+  "views": [
+    {
+      "instruction": "Show",
+      "returns": "Jar"
+    }
+  ]
+}

@@ -1765,11 +1765,30 @@ where
 			}
 		}
 
-		// Create seed from public key + block hash (using hash abstraction)
+		self.derive_identifier(identifier_type, hash_to_use.as_bytes(), operation_index)
+	}
+
+	/// The identifier of `identifier_type` that this account and a 32-byte
+	/// `nonce` name: what [`generate_identifier`](Self::generate_identifier)
+	/// derives with a block hash as the nonce, without its rules on which
+	/// accounts may create identifiers. A contract names the tokens it
+	/// creates this way, with a nonce of its choosing: its chain carries no
+	/// blocks that create identifiers, so the two cannot collide.
+	pub fn derive_identifier(
+		&self,
+		identifier_type: KeyPairType,
+		nonce: &[u8; 32],
+		operation_index: u32,
+	) -> Result<GenericAccount, AccountError> {
+		if !identifier_type.is_identifier() {
+			return Err(AccountError::InvalidIdentifierConstruction);
+		}
+
+		// Create seed from public key + nonce (using hash abstraction)
 		let mut seed_data = Vec::new();
 		seed_data.push(self.to_keypair_type() as u8);
 		seed_data.extend_from_slice(self.keypair.to_public_key().as_ref());
-		seed_data.extend_from_slice(hash_to_use.as_bytes());
+		seed_data.extend_from_slice(nonce);
 
 		// Hash the combined data to create the seed
 		let seed_hash: [u8; 32] = hash_array(&seed_data, None)?;
@@ -2662,6 +2681,17 @@ impl GenericAccount {
 		operation_index: u32,
 	) -> Result<GenericAccount, AccountError> {
 		delegate_to_variants!(self, generate_identifier, identifier_type, block_hash, operation_index)
+	}
+
+	/// The identifier this account and a 32-byte nonce name; see
+	/// [`Account::derive_identifier`].
+	pub fn derive_identifier(
+		&self,
+		identifier_type: KeyPairType,
+		nonce: &[u8; 32],
+		operation_index: u32,
+	) -> Result<GenericAccount, AccountError> {
+		delegate_to_variants!(self, derive_identifier, identifier_type, nonce, operation_index)
 	}
 
 	/// Encrypt `plaintext` to the account's public key.
