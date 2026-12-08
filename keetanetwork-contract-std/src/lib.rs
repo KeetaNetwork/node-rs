@@ -55,6 +55,7 @@ pub mod interface;
 mod runtime;
 mod sys;
 pub mod text;
+pub mod zk;
 
 pub use abi::{Address, StateId};
 pub use runtime::{

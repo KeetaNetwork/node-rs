@@ -156,6 +156,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "keeta-zk-probe"
+version = "0.1.0"
+dependencies = [
+ "keetanetwork-contract-std",
+]
+
+[[package]]
 name = "keetanetwork-contract-std"
 version = "0.1.0"
 dependencies = [

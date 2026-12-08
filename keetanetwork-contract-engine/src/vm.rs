@@ -19,7 +19,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use keetanetwork_account::{AccountVerifier, KeyPairType};
 use keetanetwork_block::{TextRule, ValidationConfig};
-use keetanetwork_contract_std::abi::{self, layout, syscall, Address, StateId, ADDRESS_LEN, ADDRESS_SLOT};
+use keetanetwork_contract_std::abi::{
+	self, layout, syscall, zk as zk_abi, Address, StateId, ADDRESS_LEN, ADDRESS_SLOT,
+};
 use num_bigint::{BigInt, BigUint};
 use sha2::{Digest, Sha256};
 use solana_sbpf::aligned_memory::AlignedMemory;
@@ -42,6 +44,7 @@ pub(crate) const MAX_LOG_BYTES: usize = 16 * 1024;
 use crate::gas;
 use crate::host::{AccountInfo, CodeHash, Host};
 use crate::overlay::Overlay;
+use crate::zk;
 
 type Memory = AlignedMemory<HOST_ALIGN>;
 
@@ -965,6 +968,108 @@ impl Invocation {
 		self.reload_accounts(&indexes)?;
 		Ok(0)
 	}
+
+	// Zero-knowledge arithmetic -------------------------------------------------
+
+	/// `count` little-endian `u32`s at `address`.
+	fn read_words(&self, address: u64, count: usize) -> Result<Vec<u32>, EngineError> {
+		Ok(self
+			.read(address, 4 * count as u64)?
+			.chunks_exact(4)
+			.map(|word| u32::from_le_bytes(word.try_into().expect("4 bytes")))
+			.collect())
+	}
+
+	fn write_words(&mut self, address: u64, words: &[u32]) -> Result<(), EngineError> {
+		let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+		self.write(address, &bytes)
+	}
+
+	fn poseidon2_permute(&mut self, states: u64, count: u64, _: u64, _: u64, _: u64) -> Result<u64, EngineError> {
+		let name = syscall::POSEIDON2_PERMUTE;
+		let count = zk::check_permute(count).map_err(refused(name))?;
+		self.charge(gas::poseidon2(count))?;
+		let input = self.read_words(states, count * zk_abi::WIDTH)?;
+		let output = zk::permute(&input).map_err(refused(name))?;
+		self.write_words(states, &output)?;
+		Ok(0)
+	}
+
+	fn poseidon2_compress(&mut self, input: u64, count: u64, out: u64, _: u64, _: u64) -> Result<u64, EngineError> {
+		let name = syscall::POSEIDON2_COMPRESS;
+		let count = zk::check_compress(count).map_err(refused(name))?;
+		let (in_len, out_len) = (count * 2 * zk_abi::DIGEST, count * zk_abi::DIGEST);
+		if out != input && overlap((out, out_len), (input, in_len)) {
+			return Err(refused(name)("output overlaps the input"));
+		}
+		self.charge(gas::poseidon2(count))?;
+		let words = self.read_words(input, in_len)?;
+		let output = zk::compress(&words).map_err(refused(name))?;
+		self.write_words(out, &output)?;
+		Ok(0)
+	}
+
+	fn poseidon2_hash(&mut self, domain: u64, input: u64, len: u64, out: u64, _: u64) -> Result<u64, EngineError> {
+		let name = syscall::POSEIDON2_HASH;
+		let len = zk::check_hash(domain, len).map_err(refused(name))?;
+		if overlap((out, zk_abi::DIGEST), (input, len)) {
+			return Err(refused(name)("output overlaps the input"));
+		}
+		self.charge(gas::poseidon2(len.div_ceil(zk_abi::DIGEST)))?;
+		let words = self.read_words(input, len)?;
+		let output = zk::hash(domain, &words).map_err(refused(name))?;
+		self.write_words(out, &output)?;
+		Ok(0)
+	}
+
+	fn poseidon2_merkle(&mut self, path: u64, index: u64, depth: u64, out: u64, _: u64) -> Result<u64, EngineError> {
+		let name = syscall::POSEIDON2_MERKLE;
+		let depth = zk::check_merkle(index, depth).map_err(refused(name))?;
+		let len = (depth + 1) * zk_abi::DIGEST;
+		if overlap((out, len), (path, len)) {
+			return Err(refused(name)("output overlaps the input"));
+		}
+		self.charge(gas::poseidon2(depth))?;
+		let words = self.read_words(path, len)?;
+		let output = zk::merkle(&words, index).map_err(refused(name))?;
+		self.write_words(out, &output)?;
+		Ok(0)
+	}
+
+	fn koalabear(&mut self, op: u64, out: u64, a: u64, b: u64, n: u64) -> Result<u64, EngineError> {
+		let name = syscall::KOALABEAR;
+		let shape = zk::shape(op, n).map_err(refused(name))?;
+		let aliased = shape.elementwise && out == a;
+		if overlap((out, shape.out), (b, shape.b)) || (!aliased && overlap((out, shape.out), (a, shape.a))) {
+			return Err(refused(name)("output overlaps an input"));
+		}
+		self.charge(gas::koalabear(op, n as usize))?;
+		let b_words = self.read_words(b, shape.b)?;
+		let (rows, a_len) = if op == zk_abi::op::FRI_FOLD {
+			let (rows, a_len) = zk::fold_rows(&b_words).map_err(refused(name))?;
+			if overlap((out, shape.out), (a, a_len)) {
+				return Err(refused(name)("output overlaps an input"));
+			}
+			(rows, a_len)
+		} else {
+			(Vec::new(), shape.a)
+		};
+		let a_words = self.read_words(a, a_len)?;
+		let output = zk::koalabear(op, &a_words, &b_words, &rows).map_err(refused(name))?;
+		self.write_words(out, &output)?;
+		Ok(0)
+	}
+}
+
+/// Whether two regions of `u32`s, each `(address, count)`, share a byte.
+fn overlap((a, a_len): (u64, usize), (b, b_len): (u64, usize)) -> bool {
+	let end = |start: u64, len: usize| start.saturating_add(4 * len as u64);
+	a_len > 0 && b_len > 0 && a < end(b, b_len) && b < end(a, a_len)
+}
+
+/// A zero-knowledge host function's refusal, as the call's error.
+fn refused(name: &'static str) -> impl Fn(&'static str) -> EngineError {
+	move |reason| EngineError::Contract { message: format!("{name}: {reason}") }
 }
 
 fn positive(amount: &BigUint) -> Result<(), EngineError> {
@@ -1043,6 +1148,11 @@ host_functions! {
 	BurnCall => burn,
 	InvokeCall => invoke,
 	DecimalCall => decimal,
+	Poseidon2PermuteCall => poseidon2_permute,
+	Poseidon2CompressCall => poseidon2_compress,
+	Poseidon2HashCall => poseidon2_hash,
+	Poseidon2MerkleCall => poseidon2_merkle,
+	KoalaBearCall => koalabear,
 }
 
 fn register_host_functions(loader: &mut BuiltinProgram<Invocation>) -> Result<(), EngineError> {
@@ -1117,6 +1227,21 @@ fn register_host_functions(loader: &mut BuiltinProgram<Invocation>) -> Result<()
 		.map_err(failed)?;
 	loader
 		.register_definition::<DecimalCall>(syscall::DECIMAL)
+		.map_err(failed)?;
+	loader
+		.register_definition::<Poseidon2PermuteCall>(syscall::POSEIDON2_PERMUTE)
+		.map_err(failed)?;
+	loader
+		.register_definition::<Poseidon2CompressCall>(syscall::POSEIDON2_COMPRESS)
+		.map_err(failed)?;
+	loader
+		.register_definition::<Poseidon2HashCall>(syscall::POSEIDON2_HASH)
+		.map_err(failed)?;
+	loader
+		.register_definition::<Poseidon2MerkleCall>(syscall::POSEIDON2_MERKLE)
+		.map_err(failed)?;
+	loader
+		.register_definition::<KoalaBearCall>(syscall::KOALABEAR)
 		.map_err(failed)?;
 	Ok(())
 }

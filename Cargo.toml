@@ -5,6 +5,10 @@ exclude = [
 	"keetanetwork-client-wasi/host-tests",
 	# Example contracts: a separate sBPF workspace built by the engine tests
 	"keetanetwork-contract-engine/tests/contracts",
+	# Vendored Plonky3, its own workspace
+	"third-party/plonky3",
+	# Shielded pool crates, their own workspace
+	"keetanetwork-shielded",
 ]
 members = [
 	"keetanetwork-account",

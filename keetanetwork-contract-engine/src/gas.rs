@@ -67,3 +67,53 @@ pub fn account_load(bytes: usize) -> u64 {
 pub fn account_write(bytes: usize) -> u64 {
 	ACCOUNT_WRITE + bytes as u64 / 8
 }
+
+/// One Poseidon2 permutation (width 16) in a `keeta_poseidon2_*` call.
+pub const POSEIDON2_PERM: u64 = 800;
+
+/// Per element of `keeta_koalabear`'s extension addition and subtraction.
+pub const KOALABEAR_EXT_ADD: u64 = 4;
+
+/// Per extension product (`EXT_MUL`, and each term of `EXT_DOT`).
+pub const KOALABEAR_EXT_MUL: u64 = 48;
+
+/// Per product of an extension and a base element (`EXT_MUL_BASE`).
+pub const KOALABEAR_EXT_MUL_BASE: u64 = 12;
+
+/// Per term of `EXT_DOT_BASE`.
+pub const KOALABEAR_EXT_DOT_BASE: u64 = 8;
+
+/// Once per batch inversion (`EXT_INV`, `BASE_INV`): the one real inversion.
+pub const KOALABEAR_INV: u64 = 120;
+
+/// Per element of an extension batch inversion.
+pub const KOALABEAR_EXT_INV: u64 = 56;
+
+/// Per element of a base batch inversion.
+pub const KOALABEAR_BASE_INV: u64 = 20;
+
+/// Per row of `FRI_FOLD`, charged as arity 8: the arities are in memory,
+/// and gas is due before memory is read.
+pub const KOALABEAR_FRI_FOLD: u64 = 460;
+
+/// Gas for `count` Poseidon2 permutations.
+pub fn poseidon2(count: usize) -> u64 {
+	SYSCALL + POSEIDON2_PERM * count as u64
+}
+
+/// Gas for `keeta_koalabear`'s `op` over `n`, from the arguments alone.
+pub fn koalabear(op: u64, n: usize) -> u64 {
+	use keetanetwork_contract_std::abi::zk::op;
+	let n = n as u64;
+	SYSCALL
+		+ match op {
+			op::EXT_ADD | op::EXT_SUB => KOALABEAR_EXT_ADD * n,
+			op::EXT_MUL | op::EXT_DOT => KOALABEAR_EXT_MUL * n,
+			op::EXT_MUL_BASE => KOALABEAR_EXT_MUL_BASE * n,
+			op::EXT_INV => KOALABEAR_INV + KOALABEAR_EXT_INV * n,
+			op::EXT_DOT_BASE => KOALABEAR_EXT_DOT_BASE * n,
+			op::BASE_INV => KOALABEAR_INV + KOALABEAR_BASE_INV * n,
+			op::FRI_FOLD => KOALABEAR_FRI_FOLD * n,
+			_ => 0,
+		}
+}

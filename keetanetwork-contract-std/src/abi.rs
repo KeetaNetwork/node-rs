@@ -284,6 +284,23 @@ pub mod syscall {
 	/// `(a, b, len, out_ptr)`: compare `len` bytes, writing an `i32` that
 	/// is negative, zero or positive to `out_ptr`.
 	pub const MEMCMP: &str = "keeta_memcmp";
+	/// `(states_ptr, count)`: apply the Poseidon2 permutation to `count`
+	/// states of 16 KoalaBear elements, in place (see [`zk`](super::zk)).
+	pub const POSEIDON2_PERMUTE: &str = "keeta_poseidon2_permute";
+	/// `(input_ptr, count, out_ptr)`: `count` Jive_2 compressions of a pair
+	/// of digests (16 elements in, 8 out each). `out_ptr` may equal
+	/// `input_ptr`.
+	pub const POSEIDON2_COMPRESS: &str = "keeta_poseidon2_compress";
+	/// `(domain, input_ptr, len, out_ptr)`: the Poseidon2 sponge hash of
+	/// `len` elements under a domain tag, an 8-element digest.
+	pub const POSEIDON2_HASH: &str = "keeta_poseidon2_hash";
+	/// `(path_ptr, index, depth, out_ptr)`: every node from a leaf up to the
+	/// root of a Merkle path of `depth` siblings, compressed in the order the
+	/// bits of `index` give.
+	pub const POSEIDON2_MERKLE: &str = "keeta_poseidon2_merkle";
+	/// `(op, out_ptr, a_ptr, b_ptr, n)`: arithmetic over arrays of KoalaBear
+	/// elements and its quintic extension, `op` one of [`zk::op`](super::zk::op).
+	pub const KOALABEAR: &str = "keeta_koalabear";
 
 	/// Every Keeta host function.
 	pub const ALL: &[&str] = &[
@@ -308,6 +325,11 @@ pub mod syscall {
 		MEMMOVE,
 		MEMSET,
 		MEMCMP,
+		POSEIDON2_PERMUTE,
+		POSEIDON2_COMPRESS,
+		POSEIDON2_HASH,
+		POSEIDON2_MERKLE,
+		KOALABEAR,
 	];
 
 	/// Host functions the platform toolchain's `std` calls by itself, which
@@ -315,6 +337,70 @@ pub mod syscall {
 	/// its own messages. Everything else contracts call is a Keeta name;
 	/// the SDK replaces the compiler builtins' memory functions.
 	pub const PLATFORM: &[&str] = &["abort", "sol_log_"];
+}
+
+/// The zero-knowledge host functions' field, encodings and limits.
+///
+/// Elements of KoalaBear (`F`, p = 2^31 - 2^24 + 1) are `u32`s below [`P`](zk::P);
+/// anything else aborts the call. An element of its quintic extension
+/// (`E`, F\[X\]/(X^5 + X^2 - 1)) is [`EXT`](zk::EXT) of them, the coefficient of
+/// X^0 first. A digest is [`DIGEST`](zk::DIGEST) elements. Poseidon2 is
+/// Plonky3's default KoalaBear permutation of width 16.
+pub mod zk {
+	/// The KoalaBear prime.
+	pub const P: u32 = 0x7f00_0001;
+	/// Elements in an extension element.
+	pub const EXT: usize = 5;
+	/// Elements in a Poseidon2 state.
+	pub const WIDTH: usize = 16;
+	/// Elements in a digest.
+	pub const DIGEST: usize = 8;
+	/// Most states one `keeta_poseidon2_permute` call permutes.
+	pub const MAX_PERMUTE: usize = 64;
+	/// Most pairs one `keeta_poseidon2_compress` call compresses.
+	pub const MAX_COMPRESS: usize = 256;
+	/// Most elements one `keeta_poseidon2_hash` call hashes.
+	pub const MAX_HASH: usize = 1024;
+	/// Deepest Merkle path `keeta_poseidon2_merkle` takes.
+	pub const MAX_DEPTH: usize = 32;
+	/// Most elements (`n`) one `keeta_koalabear` call works on.
+	pub const MAX_N: usize = 4096;
+	/// Most rows one [`op::FRI_FOLD`] call folds.
+	pub const MAX_FOLD: usize = 256;
+	/// Elements of each row's parameters in [`op::FRI_FOLD`]: beta (an
+	/// extension element), the row's index, the folded height's log and the
+	/// arity's log.
+	pub const FOLD_PARAMS: usize = 8;
+	/// Largest log of the arity [`op::FRI_FOLD`] folds by.
+	pub const MAX_LOG_ARITY: usize = 3;
+
+	/// `keeta_koalabear` operations. `a`, `b` and `out` are arrays of `n`
+	/// elements of the kind each names.
+	pub mod op {
+		/// `out[i] = a[i] + b[i]`, in E.
+		pub const EXT_ADD: u64 = 1;
+		/// `out[i] = a[i] - b[i]`, in E.
+		pub const EXT_SUB: u64 = 2;
+		/// `out[i] = a[i] * b[i]`, in E.
+		pub const EXT_MUL: u64 = 3;
+		/// `out[i] = a[i] * b[i]`, `a` in E and `b` in F.
+		pub const EXT_MUL_BASE: u64 = 4;
+		/// `out[i] = 1 / a[i]`, in E; `b` is unused. A zero aborts the call.
+		pub const EXT_INV: u64 = 5;
+		/// `out[0] = sum a[i] * b[i]`, `a` in E and `b` in F: one E.
+		pub const EXT_DOT_BASE: u64 = 6;
+		/// `out[0] = sum a[i] * b[i]`, in E: one E.
+		pub const EXT_DOT: u64 = 7;
+		/// `out[i] = 1 / a[i]`, in F; `b` is unused. A zero aborts the call.
+		pub const BASE_INV: u64 = 8;
+		/// FRI folding of `n` rows: `b` holds [`FOLD_PARAMS`](super::FOLD_PARAMS)
+		/// elements per row (beta, index, log height, log arity `k` from 1 to
+		/// [`MAX_LOG_ARITY`](super::MAX_LOG_ARITY)), `a` the rows one after another
+		/// (2^k E each, in bit-reversed order), and `out[i]` gets the row's
+		/// interpolating polynomial at beta, as Plonky3's two-adic `fold_row`
+		/// computes it.
+		pub const FRI_FOLD: u64 = 9;
+	}
 }
 
 /// The sBPF v3 key of a host function: Murmur3 (32-bit, seed 0) of its name.
@@ -364,6 +450,18 @@ mod tests {
 		assert_eq!(syscall_hash(b"keeta_log"), 0xd491_19c4);
 		assert_eq!(syscall_hash(b"sol_log_"), 0x2075_59bd);
 		assert_eq!(syscall_hash(b"abort"), 0xb6fc_1a11);
+	}
+
+	#[test]
+	fn host_function_keys_are_distinct() {
+		let mut keys: Vec<u32> = syscall::ALL
+			.iter()
+			.chain(syscall::PLATFORM)
+			.map(|name| syscall_hash(name.as_bytes()))
+			.collect();
+		keys.sort_unstable();
+		keys.dedup();
+		assert_eq!(keys.len(), syscall::ALL.len() + syscall::PLATFORM.len());
 	}
 
 	#[test]
