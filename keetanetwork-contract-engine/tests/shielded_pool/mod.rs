@@ -6,7 +6,7 @@ use keetanetwork_contract_std::sha256;
 use keetanetwork_shielded_core::abi::state::{Config, TreeAccount};
 use keetanetwork_shielded_core::abi::{
 	self, binding_message, events, pool_id_preimage, SpendFields, CONFIG_ID, CT_LEN, DEPTH, OP_DEPOSIT, OP_INIT,
-	OP_SET_DEPOSITS, OP_TRANSFER, OP_WITHDRAW, TREE_ID, ZERO, ZERO_ADDRESS,
+	OP_SET_DEPOSITS, OP_TRANSFER, OP_WITHDRAW, TREE_ID, VERIFIER_ACCOUNT_ID, ZERO, ZERO_ADDRESS,
 };
 use keetanetwork_shielded_core::encode::digest_to_bytes;
 use keetanetwork_shielded_core::{note, poseidon2, Digest};
@@ -139,8 +139,10 @@ impl Spend {
 		abi::spend_instruction(&self.fields, &self.ct0, &self.ct1, &self.proof)
 	}
 
-	fn accounts(&self, pool: &str) -> Vec<AccountMeta> {
-		pool_accounts(pool, self.fields.op, Some((&self.fields.nf0, &self.fields.nf1)))
+	fn accounts(&self, pool: &str, verifier: &str) -> Vec<AccountMeta> {
+		let mut accounts = pool_accounts(pool, self.fields.op, Some((&self.fields.nf0, &self.fields.nf1)));
+		accounts.push(AccountMeta::readonly(verifier, VERIFIER_ACCOUNT_ID));
+		accounts
 	}
 }
 
@@ -339,7 +341,7 @@ impl Pool {
 	fn submit_as(&mut self, caller: &str, spend: &Spend, data: Vec<u8>) -> Result<LedgerOutcome, EngineError> {
 		let call = self.world.call(caller).with_gas_limit(SPEND_GAS_LIMIT);
 		self.world
-			.execute(&call, &Instruction::new(&self.pool, spend.accounts(&self.pool), data))
+			.execute(&call, &Instruction::new(&self.pool, spend.accounts(&self.pool, &self.verifier), data))
 	}
 
 	/// Submit as the relayer (or alice, with no relayer), and on success
@@ -389,6 +391,8 @@ impl Pool {
 		assert_eq!(tree.latest_root(), Some(digest_to_bytes(&tree_root(&self.leaves)).as_slice()));
 	}
 }
+
+type ChangeAccounts<'a> = dyn Fn(&mut Vec<AccountMeta>) + 'a;
 
 fn as_pairs(attributes: &events::Attributes) -> Vec<(&str, &str)> {
 	attributes
@@ -603,13 +607,30 @@ fn shielded_pool_refuses_changed_recipient_relayer_fee_and_bindings() {
 		.call(&carol)
 		.with_funds([Fund::new(&pool.token, UNIT)])
 		.with_gas_limit(SPEND_GAS_LIMIT);
-	let instruction = Instruction::new(&pool.pool, spend.accounts(&pool.pool), spend.data());
+	let instruction = Instruction::new(&pool.pool, spend.accounts(&pool.pool, &pool.verifier), spend.data());
 	assert_eq!(contract_error(pool.world.execute(&funded, &instruction)), "pool: bad funds");
-	let mut accounts = spend.accounts(&pool.pool);
-	accounts.swap(2, 3);
-	let call = pool.world.call(&carol).with_gas_limit(SPEND_GAS_LIMIT);
-	let swapped = Instruction::new(&pool.pool, accounts, spend.data());
-	assert_eq!(contract_error(pool.world.execute(&call, &swapped)), "pool: wrong accounts");
+	// The nullifiers' accounts swapped; the verifier's missing, writable, or another contract's.
+	let other = pool.world.deploy("keeta-stark-verifier");
+	let lists: [&ChangeAccounts<'_>; 4] = [
+		&|accounts| accounts.swap(2, 3),
+		&|accounts| {
+			accounts.pop();
+		},
+		&|accounts| accounts[4].writable = true,
+		&|accounts| accounts[4].owner = other.clone(),
+	];
+	for change in lists {
+		let mut accounts = spend.accounts(&pool.pool, &pool.verifier);
+		change(&mut accounts);
+		let call = pool.world.call(&carol).with_gas_limit(SPEND_GAS_LIMIT);
+		let listed = Instruction::new(&pool.pool, accounts, spend.data());
+		let result = pool.world.execute(&call, &listed);
+		assert!(
+			matches!(&result, Err(EngineError::Contract { message }) if message == "pool: wrong accounts")
+				|| matches!(&result, Err(EngineError::InvalidInstruction { .. })),
+			"{result:?}"
+		);
+	}
 
 	// Too late.
 	let now = pool.world.time_millis;

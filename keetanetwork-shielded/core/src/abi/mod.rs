@@ -29,6 +29,9 @@ pub const ZERO_ADDRESS: Address = [0; ADDRESS_LEN];
 pub const CONFIG_ID: [u8; 32] = hex32("32917eefba7be65b40d20b8680822f374ba2ad87c9d5be4e394bf7999aaac7c3");
 /// SHA-256("keeta-shielded-pool/v1/tree").
 pub const TREE_ID: [u8; 32] = hex32("881e07afc02c6cfdbe81b501f902686451d6b2a902e5a6d28cfec75dd642277c");
+/// SHA-256("keeta-shielded-pool/v1/verifier"): a spend's fifth account, the verifier's (read-only, always empty),
+/// so the sequencer puts the verifier's chain in the staple the pool invokes it from.
+pub const VERIFIER_ACCOUNT_ID: [u8; 32] = hex32("6bf6f67acef317093a0040ce88f902fc3c2a59f18ff5164e4c73fe877aed765a");
 
 pub const OP_INIT: u8 = 0x00;
 pub const OP_DEPOSIT: u8 = 0x01;
@@ -316,7 +319,8 @@ pub fn parse_set_deposits(b: &[u8]) -> Result<bool, AbiError> {
 	}
 }
 
-/// Account list of an op: (id, writable) in order; every account is owned by the pool.
+/// The pool's own accounts of an op: (id, writable) in order. A transfer or withdraw lists one more after them:
+/// the verifier's `VERIFIER_ACCOUNT_ID`, read-only.
 pub fn accounts(op: u8, nf0: Option<&Digest>, nf1: Option<&Digest>) -> Option<Vec<([u8; 32], bool)>> {
 	Some(match op {
 		OP_INIT => alloc::vec![(CONFIG_ID, true), (TREE_ID, true)],
@@ -431,6 +435,13 @@ mod tests {
 		let mut bad = b.clone();
 		bad[spend_offset::NF0..spend_offset::NF0 + 4].copy_from_slice(&crate::P.to_le_bytes());
 		assert_eq!(Spend::parse(&bad).err(), Some(AbiError::NonCanonical));
+	}
+
+	#[test]
+	fn verifier_account_id_is_its_label_hash() {
+		use sha2::Digest;
+		let id: [u8; 32] = sha2::Sha256::digest(b"keeta-shielded-pool/v1/verifier").into();
+		assert_eq!(id, VERIFIER_ACCOUNT_ID);
 	}
 
 	#[test]

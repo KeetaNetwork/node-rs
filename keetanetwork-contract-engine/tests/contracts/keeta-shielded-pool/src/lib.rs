@@ -4,7 +4,9 @@
 //!
 //! Accounts (owned by the pool): the config, the tree (frontier and a ring of
 //! the last 128 roots) and one account per spent nullifier, whose id is the
-//! nullifier. The pool's balance of its token is the book. Spends carry no
+//! nullifier. A spend also lists the verifier's account (read-only, empty),
+//! so the sequencer stages the verifier's chain with the pool's. The pool's
+//! balance of its token is the book. Spends carry no
 //! signature: the proof shows knowledge of the notes' keys, and binds the
 //! operation, pool, recipient, relayer, expiry and ciphertexts through D.
 
@@ -18,7 +20,7 @@ use keetanetwork_shielded_core::abi::state::{
 use keetanetwork_shielded_core::abi::{
 	binding_message, pool_id_preimage, public_values, pv_to_bytes, spend_offset as o, CONFIG_ID, CT_LEN, DEPOSIT_LEN,
 	DEPTH, INIT_LEN, MAX_UNIT_EXP, OP_DEPOSIT, OP_INIT, OP_SET_DEPOSITS, OP_TRANSFER, OP_WITHDRAW, PV_BYTES,
-	SET_DEPOSITS_LEN, SPEND_HEADER_LEN, TREE_ID, VERSION, ZERO, ZERO_ADDRESS,
+	SET_DEPOSITS_LEN, SPEND_HEADER_LEN, TREE_ID, VERIFIER_ACCOUNT_ID, VERSION, ZERO, ZERO_ADDRESS,
 };
 use keetanetwork_shielded_core::encode::{digest_from_slice, digest_to_bytes, limbs_u64};
 use keetanetwork_shielded_core::text::{base64, hex};
@@ -228,7 +230,7 @@ fn spend(ctx: &mut Context) -> ContractResult {
 	}
 	let op = data[0];
 	let nf_ids = [bytes32(&data[o::NF0..o::NF0 + 32]), bytes32(&data[o::NF1..o::NF1 + 32])];
-	check_accounts(ctx, &[(CONFIG_ID, false), (TREE_ID, true)], 4)?;
+	check_accounts(ctx, &[(CONFIG_ID, false), (TREE_ID, true)], 5)?;
 	let config = config(ctx)?;
 	if !ctx.funds.is_empty() {
 		bail!("pool: bad funds");
@@ -275,6 +277,11 @@ fn spend(ctx: &mut Context) -> ContractResult {
 		if account.owner() != contract || account.id() != id || !account.is_writable() {
 			bail!("pool: wrong accounts");
 		}
+	}
+	// The verifier's, so the sequencer stages its chain with the pool's.
+	let verifier = &ctx.accounts[4];
+	if verifier.owner().0 != config.verifier || verifier.id() != VERIFIER_ACCOUNT_ID || verifier.is_writable() {
+		bail!("pool: wrong accounts");
 	}
 	if !ctx.accounts[2].is_empty() || !ctx.accounts[3].is_empty() {
 		bail!("pool: double spend");
