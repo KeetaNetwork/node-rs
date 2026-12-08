@@ -1,0 +1,10 @@
+KEETA-SHIELDED-STARK-v1
+plonky3=0d803737b681774186cd283b1fd2d8e493655c82
+field=koalabear:2130706433
+ext=5:x^5+x^2-1
+pcs=hiding-fri:random_codewords=5:salt_elems=5
+fri=log_blowup=10:max_log_arity=3:log_final_poly_len=6:num_queries=13:query_pow=0:commit_pow=0:batch_pow=0:cap_height=0
+hash=sha256
+transcript=serializing32:hash-challenger:sha256:init=config-hash
+air=keeta-standin-p2-v0:width=220:degree_bits=8:public_values=64
+poseidon2=koalabear:w16:rf8:rp20:sbox3:plonky3-default

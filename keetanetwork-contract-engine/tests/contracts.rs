@@ -1701,3 +1701,78 @@ fn zk_gas_is_charged_by_count_before_memory_is_read() {
 	let limit = permute_one + gas::POSEIDON2_PERM;
 	assert!(matches!(zk_call(&mut world, &probe, PERMUTE, (0, 0), unmapped, &[], limit), Err(EngineError::OutOfGas)));
 }
+
+// ---------------------------------------------------------------------------
+// The STARK verifier
+// ---------------------------------------------------------------------------
+
+/// The network's most gas for one call (`MAX_CONTRACT_GAS_LIMIT`).
+const MAX_CALL_GAS: u64 = 10_000_000;
+
+/// A fixed proof of the stand-in AIR at the pool's configuration, as the
+/// verifier's instruction data (made by the verifier's `gen`).
+fn stark_proof(seed: u32) -> Vec<u8> {
+	let path = contracts_dir().join(format!("keeta-stark-verifier/proofs/standin-{seed}.bin"));
+	std::fs::read(&path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+}
+
+fn verify_stark(world: &mut World, verifier: &str, data: Vec<u8>) -> Result<LedgerOutcome, EngineError> {
+	let alice = world.alice.clone();
+	let call = world.call(&alice).with_gas_limit(MAX_CALL_GAS);
+	world.execute(&call, &Instruction::new(verifier, vec![], data))
+}
+
+#[test]
+fn stark_verifier_accepts_pool_sized_proofs_within_the_limits() {
+	let mut world = World::new();
+	let verifier = world.deploy("keeta-stark-verifier");
+	let code = elf("keeta-stark-verifier").len();
+	assert!(code <= 512 * 1024, "{code} bytes of code");
+	for seed in [1, 2] {
+		let data = stark_proof(seed);
+		assert!(data.len() <= 64 * 1024, "{} bytes of data", data.len());
+		let outcome = verify_stark(&mut world, &verifier, data.clone()).expect("the proof verifies");
+		assert!(outcome.gas_used < MAX_CALL_GAS);
+		assert!(outcome.data.is_none() && outcome.effects.is_empty() && outcome.writes.is_empty());
+		println!(
+			"stark verifier: seed {seed}, proof {} bytes, call data {} bytes, gas {}, code {code} bytes",
+			data.len() - 256,
+			data.len(),
+			outcome.gas_used
+		);
+	}
+}
+
+#[test]
+fn stark_verifier_refuses_altered_proofs() {
+	let mut world = World::new();
+	let verifier = world.deploy("keeta-stark-verifier");
+	let data = stark_proof(1);
+	let mut refused = |data: Vec<u8>| contract_error(verify_stark(&mut world, &verifier, data));
+
+	// Another public input, or another proof for these public values.
+	let mut changed = data.clone();
+	changed[0] ^= 1;
+	assert_eq!(refused(changed), "verifier: proof rejected");
+	let mut other = stark_proof(2);
+	other[..256].copy_from_slice(&data[..256]);
+	assert_eq!(refused(other), "verifier: proof rejected");
+
+	// Malformed data.
+	assert_eq!(refused(data[..255].to_vec()), "verifier: bad public values");
+	let mut large = data.clone();
+	large[..4].copy_from_slice(&P.to_le_bytes());
+	assert_eq!(refused(large), "verifier: bad public values");
+	assert_eq!(refused(data[..data.len() - 1].to_vec()), "verifier: bad proof encoding");
+	let mut longer = data.clone();
+	longer.push(0);
+	assert_eq!(refused(longer), "verifier: bad proof encoding");
+
+	// One flipped bit anywhere in the proof: never accepted.
+	for offset in (256..data.len()).step_by(1_999) {
+		let mut flipped = data.clone();
+		flipped[offset] ^= 0x10;
+		let message = refused(flipped);
+		assert!(message.starts_with("verifier: ") || message.starts_with("panicked"), "{offset}: {message}");
+	}
+}
