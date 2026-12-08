@@ -7,6 +7,7 @@ use keetanetwork_shielded_core::encode::{digest_from_slice, digest_to_bytes};
 use keetanetwork_shielded_core::hpke::{EK_LEN, Opener};
 use keetanetwork_shielded_core::note::{MEMO_LEN, PLAINTEXT_LEN};
 use keetanetwork_shielded_core::{Digest, address, config, hpke, keys, note, tree};
+use keetanetwork_shielded_prover::{InputWitness, OutputWitness, SpendWitness};
 use sha2::{Digest as _, Sha256};
 use wasm_bindgen::prelude::*;
 
@@ -451,4 +452,85 @@ pub fn deposit_instruction(inner: &[u8], ct: &[u8]) -> Res<Vec<u8>> {
 #[wasm_bindgen(js_name = plaintextLength)]
 pub fn plaintext_length() -> usize {
 	PLAINTEXT_LEN
+}
+
+fn get_pair(o: &JsValue, key: &str) -> Res<[JsValue; 2]> {
+	let v = get(o, key)?;
+	if !Array::is_array(&v) {
+		return Err(JsError::new(&format!("{key}: expected an array")));
+	}
+	let a = Array::from(&v);
+	if a.length() != 2 {
+		return Err(JsError::new(&format!("{key}: expected 2 entries")));
+	}
+	Ok([a.get(0), a.get(1)])
+}
+
+fn get_digest(o: &JsValue, key: &str) -> Res<Digest> {
+	digest(&get_bytes(o, key)?, key)
+}
+
+/// `{ inputs: [{ value, ask, nk, rseed, position, path }] x 2, outputs: [{ value, ownerTag, rseed }] x 2, amount,
+/// fee, d, root }`: values as bigint, digests and seeds as 32 bytes, `path` as the 1,024 bytes of `Witness.path()`.
+fn spend_witness(w: &JsValue) -> Res<SpendWitness> {
+	let input = |i: &JsValue| -> Res<InputWitness> {
+		let path = get_bytes(i, "path")?;
+		if path.len() != 32 * abi::DEPTH {
+			return Err(JsError::new("path: expected 1024 bytes"));
+		}
+		let mut nodes = [[0u32; 8]; abi::DEPTH];
+		for (node, b) in nodes.iter_mut().zip(path.chunks_exact(32)) {
+			*node = digest(b, "path")?;
+		}
+		let position = u32::try_from(get_u64(i, "position")?).map_err(|_| JsError::new("position: out of range"))?;
+		Ok(InputWitness {
+			value: get_u64(i, "value")?,
+			ask: get_digest(i, "ask")?,
+			nk: get_digest(i, "nk")?,
+			rseed: arr(&get_bytes(i, "rseed")?, "rseed")?,
+			position,
+			path: nodes,
+		})
+	};
+	let output = |o: &JsValue| -> Res<OutputWitness> {
+		Ok(OutputWitness {
+			value: get_u64(o, "value")?,
+			owner_tag: get_digest(o, "ownerTag")?,
+			rseed: arr(&get_bytes(o, "rseed")?, "rseed")?,
+		})
+	};
+	let [i0, i1] = get_pair(w, "inputs")?;
+	let [o0, o1] = get_pair(w, "outputs")?;
+	Ok(SpendWitness {
+		inputs: [input(&i0)?, input(&i1)?],
+		outputs: [output(&o0)?, output(&o1)?],
+		amount: get_u64(w, "amount")?,
+		fee: get_u64(w, "fee")?,
+		d: arr(&get_bytes(w, "d")?, "d")?,
+		root: get_digest(w, "root")?,
+	})
+}
+
+/// Proves a spend (SPEC f); `rngSeed` and `mmcsSeed` are 32 fresh random bytes each, from
+/// `crypto.getRandomValues`. Returns the proof; throws if the witness is invalid.
+#[wasm_bindgen(js_name = proveSpend)]
+pub fn prove_spend(witness: JsValue, rng_seed: &[u8], mmcs_seed: &[u8]) -> Res<Vec<u8>> {
+	let w = spend_witness(&witness)?;
+	let (proof, _) = keetanetwork_shielded_prover::prove_spend(&w, arr(rng_seed, "rngSeed")?, arr(mmcs_seed, "mmcsSeed")?)
+		.map_err(|e| JsError::new(&format!("prove: {e}")))?;
+	Ok(proof)
+}
+
+/// The 256 public-value bytes a witness proves (its root, nullifiers, commitments, amount, fee and D).
+#[wasm_bindgen(js_name = witnessPublicValues)]
+pub fn witness_public_values(witness: JsValue) -> Res<Vec<u8>> {
+	let w = spend_witness(&witness)?;
+	let pv = keetanetwork_shielded_prover::public_values(&w).map_err(|e| JsError::new(&format!("witness: {e}")))?;
+	Ok(abi::pv_to_bytes(&pv).to_vec())
+}
+
+/// Whether `proof` proves the 256 public-value bytes `pv`.
+#[wasm_bindgen(js_name = verifySpend)]
+pub fn verify_spend(pv: &[u8], proof: &[u8]) -> bool {
+	pv.len() == PV_BYTES && keetanetwork_shielded_prover::check(&[pv, proof].concat()).is_ok()
 }

@@ -546,3 +546,46 @@ fn altered_proofs_are_refused() {
 	assert_ne!(other_pv, pv);
 	assert!(verify_spend(&pv, &other).is_err());
 }
+
+/// `vectors/spend.json` and `vectors/proofs/*.bin`: fixed-seed proofs, which every build (wasm32 included) must
+/// reproduce byte for byte. `KEETA_SHIELDED_WRITE_VECTORS=1` rewrites them.
+#[cfg(feature = "cli")]
+#[test]
+fn fixed_seed_proofs_match_the_vectors() {
+	use serde_json::json;
+	let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../vectors");
+	let f = fixture();
+	let mut cases = Vec::new();
+	for (name, w, (rng_seed, mmcs_seed)) in [("transfer", transfer(&f), seeds(11)), ("withdraw", withdraw(&f), seeds(12))] {
+		let (proof, pv) = prove_spend(&w, rng_seed, mmcs_seed).expect("proves");
+		let mut data = abi::pv_to_bytes(&pv).to_vec();
+		data.extend_from_slice(&proof);
+		assert_eq!(check(&data), Ok(()));
+		let file = dir.join(format!("proofs/{name}.bin"));
+		if std::env::var_os("KEETA_SHIELDED_WRITE_VECTORS").is_some() {
+			std::fs::create_dir_all(file.parent().expect("a folder")).expect("creates the folder");
+			std::fs::write(&file, &data).expect("writes the proof");
+		} else {
+			let stored = std::fs::read(&file).expect("reads the proof");
+			assert_eq!(check(&stored), Ok(()));
+			assert!(stored == data, "{name}: the proof differs from {}", file.display());
+		}
+		cases.push(json!({
+			"name": name,
+			"witness": json::witness_to_json(&w),
+			"rngSeed": hex::encode(rng_seed),
+			"mmcsSeed": hex::encode(mmcs_seed),
+			"publicValues": hex::encode(abi::pv_to_bytes(&pv)),
+			"proofLength": proof.len(),
+			"proofSha256": hex::encode(sha(&[&proof])),
+			"file": format!("proofs/{name}.bin"),
+		}));
+	}
+	let text = serde_json::to_string_pretty(&json!({ "configHash": hex::encode(CONFIG_HASH), "cases": cases })).expect("serializes") + "\n";
+	let file = dir.join("spend.json");
+	if std::env::var_os("KEETA_SHIELDED_WRITE_VECTORS").is_some() {
+		std::fs::write(&file, text).expect("writes spend.json");
+	} else {
+		assert_eq!(std::fs::read_to_string(&file).expect("reads spend.json"), text);
+	}
+}

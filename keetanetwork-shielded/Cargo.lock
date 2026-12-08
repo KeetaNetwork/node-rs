@@ -582,6 +582,7 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "keetanetwork-shielded-core",
+ "keetanetwork-shielded-prover",
  "sha2 0.10.9",
  "wasm-bindgen",
 ]

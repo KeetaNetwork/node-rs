@@ -2,6 +2,7 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 
 const require = createRequire(import.meta.url)
 const w = require("../pkg-node/keetanetwork_shielded_wasm.js")
@@ -104,5 +105,48 @@ const dep = instr.instructions[1]
 assert.equal(hx(w.depositInstruction(h(dep.inner), h(dep.ct))), dep.data)
 assert.equal(w.memoText(w.memoFromText("hello")), "hello")
 assert.equal(w.memoText(w.memoFromText("")), "")
+
+const spend = load("spend")
+assert.equal(spend.configHash, config.configHash)
+const jsWitness = (x) => ({
+	inputs: x.inputs.map((i) => ({
+		value: BigInt(i.value),
+		ask: h(i.ask),
+		nk: h(i.nk),
+		rseed: h(i.rseed),
+		position: i.position,
+		path: h(i.path.join(""))
+	})),
+	outputs: x.outputs.map((o) => ({ value: BigInt(o.value), ownerTag: h(o.owner_tag), rseed: h(o.rseed) })),
+	amount: BigInt(x.amount),
+	fee: BigInt(x.fee),
+	d: h(x.d),
+	root: h(x.root)
+})
+const sha256 = (b) => createHash("sha256").update(b).digest("hex")
+for (const c of spend.cases) {
+	const witness = jsWitness(c.witness)
+	assert.equal(hx(w.witnessPublicValues(witness)), c.publicValues, c.name)
+	const started = performance.now()
+	const proof = w.proveSpend(witness, h(c.rngSeed), h(c.mmcsSeed))
+	const ms = performance.now() - started
+	assert.equal(proof.length, c.proofLength, c.name)
+	assert.equal(sha256(proof), c.proofSha256, c.name)
+	const data = readFileSync(new URL(c.file, dir))
+	assert.equal(hx(data.subarray(0, 256)), c.publicValues, c.name)
+	assert.equal(hx(data.subarray(256)), hx(proof), c.name)
+	assert.equal(w.verifySpend(h(c.publicValues), proof), true, c.name)
+	const changed = h(c.publicValues)
+	changed[40] ^= 1
+	assert.equal(w.verifySpend(changed, proof), false, c.name)
+	const altered = Uint8Array.from(proof)
+	altered[altered.length - 100] ^= 1
+	assert.equal(w.verifySpend(h(c.publicValues), altered), false, c.name)
+	assert.equal(w.verifySpend(h(c.publicValues).subarray(4), proof), false, c.name)
+	console.log(`${c.name}: proved in ${Math.round(ms)} ms, ${proof.length} bytes`)
+}
+const unbalanced = jsWitness(spend.cases[0].witness)
+unbalanced.outputs[0].value += 1n
+assert.throws(() => w.proveSpend(unbalanced, h(spend.cases[0].rngSeed), h(spend.cases[0].mmcsSeed)), /prove:/)
 
 console.log(`${w.version()}: vectors pass`)
