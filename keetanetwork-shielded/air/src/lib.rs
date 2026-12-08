@@ -281,6 +281,92 @@ impl<F: Clone + From<KoalaBear>> BaseAir<F> for SpendAir {
 	}
 }
 
+/// A trace cell, public value or fixed value a gate compares.
+#[derive(Clone, Copy)]
+enum V {
+	/// This row's column.
+	L(u8),
+	/// The next row's column.
+	N(u8),
+	P(u8),
+	F(u8),
+	Z,
+}
+
+/// `fixed * (a - b) = 0`, on every row or (`transition`) on every row but the last.
+#[derive(Clone, Copy)]
+struct Gate {
+	transition: bool,
+	fixed: u8,
+	a: V,
+	b: V,
+}
+
+/// The constraints of the form `fixed * (a - b)`, as data: the verifier runs one loop over them.
+fn gates() -> Vec<Gate> {
+	let mut g = Vec::with_capacity(160);
+	let c = |i: usize| i as u8;
+	let mut add = |transition: bool, fixed: usize, a: V, b: V| g.push(Gate { transition, fixed: c(fixed), a, b });
+	use V::*;
+	add(false, fixed::FRESH, L(c(col::IN + 8)), F(c(fixed::DOM)));
+	add(false, fixed::FRESH, L(c(col::IN + 9)), F(c(fixed::LEN)));
+	for k in 10..16 {
+		add(false, fixed::FRESH, L(c(col::IN + k)), Z);
+	}
+	add(false, fixed::AT_N3, L(c(col::IN)), L(c(col::R)));
+	add(false, fixed::AT_N3, L(c(col::IN + 1)), L(c(col::H)));
+	for k in 2..8 {
+		add(false, fixed::AT_N3, L(c(col::IN + k)), Z);
+	}
+	for k in 0..8 {
+		add(false, fixed::EQ_NK, L(c(col::X + k)), L(c(col::IN + k)));
+		add(false, fixed::EQ_RHO, L(c(col::X + 8 + k)), L(c(col::IN + k)));
+		add(false, fixed::NF0, L(c(col::OUT + k)), P(c(pv::NF0 + k)));
+		add(false, fixed::NF1, L(c(col::OUT + k)), P(c(pv::NF1 + k)));
+		add(false, fixed::CM0, L(c(col::OUT + k)), P(c(pv::CM0 + k)));
+		add(false, fixed::CM1, L(c(col::OUT + k)), P(c(pv::CM1 + k)));
+		add(true, fixed::CHAIN, N(c(col::IN + 8 + k)), L(c(col::OUT + 8 + k)));
+		add(true, fixed::TAG_NEXT, N(c(col::IN + k)), L(c(col::OUT + k)));
+	}
+	for k in 0..16 {
+		add(true, fixed::HOLD_X, N(c(col::X + k)), L(c(col::X + k)));
+	}
+	for k in 0..4 {
+		add(false, fixed::AT_C1, L(c(col::VREG + k)), L(c(col::IN + k)));
+		add(true, fixed::PRE_C1, N(c(col::IN + 4 + k)), L(c(col::OUT + k)));
+		add(true, fixed::PRE_C1, N(c(col::X + k)), L(c(col::OUT + 4 + k)));
+		add(true, fixed::AT_C1, N(c(col::IN + k)), L(c(col::X + k)));
+		add(true, fixed::AT_C1, N(c(col::IN + 4 + k)), Z);
+		add(true, fixed::HOLD_V, N(c(col::VREG + k)), L(c(col::VREG + k)));
+	}
+	add(true, fixed::HOLD_R, N(c(col::R)), L(c(col::R)));
+	add(true, fixed::HOLD_H, N(c(col::H)), L(c(col::H)));
+	add(true, fixed::HOLD_REAL, N(c(col::REAL)), L(c(col::REAL)));
+	add(true, fixed::RLOAD, N(c(col::R)), L(c(col::H)));
+	g
+}
+
+// The verifier contract's code size: every product and assertion goes through one non-inlined copy, rather
+// than an inlined extension-field multiplication per constraint.
+#[inline(never)]
+fn mul<E: Clone + core::ops::Mul<Output = E>>(a: &E, b: E) -> E {
+	a.clone() * b
+}
+
+#[inline(never)]
+fn assert_all<AB: AirBuilder>(builder: &mut AB, constraints: Vec<AB::Expr>) {
+	for c in constraints {
+		builder.assert_zero(c);
+	}
+}
+
+/// Sum of `bits[i] * 2^i`.
+fn from_bits<E: PrimeCharacteristicRing>(bits: &[E]) -> E {
+	bits.iter()
+		.rev()
+		.fold(E::ZERO, |acc, bit| acc.double() + bit.clone())
+}
+
 impl<AB: AirBuilder<F = KoalaBear>> Air<AB> for SpendAir {
 	fn eval(&self, builder: &mut AB) {
 		let main = builder.main();
@@ -301,170 +387,160 @@ impl<AB: AirBuilder<F = KoalaBear>> Air<AB> for SpendAir {
 		let x = |row: &[AB::Expr], k: usize| row[col::X + k].clone();
 		// The Merkle compression of this row: l + r + P(l || r)[0..8] + P(l || r)[8..16].
 		let jive = |k: usize| input(&local, k) + input(&local, 8 + k) + output(k) + output(8 + k);
-
-		// Sponge capacities.
-		builder.assert_zero(f[fixed::FRESH].clone() * input(&local, 8) - f[fixed::DOM].clone());
-		builder.assert_zero(f[fixed::FRESH].clone() * input(&local, 9) - f[fixed::LEN].clone());
-		for k in 10..16 {
-			builder.assert_zero(f[fixed::FRESH].clone() * input(&local, k));
-		}
-		// Registers that rates must equal.
-		for k in 0..8 {
-			builder.assert_zero(f[fixed::EQ_NK].clone() * (x(&local, k) - input(&local, k)));
-			builder.assert_zero(f[fixed::EQ_RHO].clone() * (x(&local, 8 + k) - input(&local, k)));
-		}
 		let r = local[col::R].clone();
-		let h = local[col::H].clone();
 		let pb = local[col::PB].clone();
 		let real = local[col::REAL].clone();
-		builder.assert_zero(f[fixed::AT_N3].clone() * (input(&local, 0) - r.clone()));
-		builder.assert_zero(f[fixed::AT_N3].clone() * (input(&local, 1) - h.clone()));
-		for k in 2..8 {
-			builder.assert_zero(f[fixed::AT_N3].clone() * input(&local, k));
+		let one = AB::Expr::ONE;
+
+		let value = |v: V| -> AB::Expr {
+			match v {
+				V::L(i) => local[usize::from(i)].clone(),
+				V::N(i) => next[usize::from(i)].clone(),
+				V::P(i) => public[usize::from(i)].clone(),
+				V::F(i) => f[usize::from(i)].clone(),
+				V::Z => AB::Expr::ZERO,
+			}
+		};
+		let mut c: Vec<AB::Expr> = Vec::with_capacity(128);
+		let mut t: Vec<AB::Expr> = Vec::with_capacity(96);
+		for g in gates() {
+			let e = mul(&f[usize::from(g.fixed)], value(g.a) - value(g.b));
+			if g.transition {
+				t.push(e);
+			} else {
+				c.push(e);
+			}
 		}
-		// Digests against the public values.
+		let root_gate = mul(&f[fixed::ROOT], real.clone());
 		for k in 0..8 {
-			builder.assert_zero(
-				f[fixed::NF0].clone() * (output(k) - public[pv::NF0 + k].clone())
-					+ f[fixed::NF1].clone() * (output(k) - public[pv::NF1 + k].clone()),
-			);
-			builder.assert_zero(
-				f[fixed::CM0].clone() * (output(k) - public[pv::CM0 + k].clone())
-					+ f[fixed::CM1].clone() * (output(k) - public[pv::CM1 + k].clone()),
-			);
-			builder.assert_zero(f[fixed::ROOT].clone() * real.clone() * (jive(k) - public[pv::ROOT + k].clone()));
+			c.push(mul(&root_gate, jive(k) - public[pv::ROOT + k].clone()));
 		}
-		// Values: the limbs, a dummy input only with value 0, and the range checks.
+		// A dummy input only with value 0, and the range checks.
+		let dummy_gate = mul(&f[fixed::SIGN], one.clone() - real.clone());
 		for k in 0..4 {
-			let limb = input(&local, k);
-			builder.assert_zero(f[fixed::AT_C1].clone() * (local[col::VREG + k].clone() - limb.clone()));
-			builder.assert_zero(f[fixed::SIGN].clone() * (AB::Expr::ONE - real.clone()) * limb);
+			c.push(mul(&dummy_gate, input(&local, k)));
 		}
-		builder.assert_bool(real.clone());
-		builder.assert_bool(pb.clone());
+		c.push(mul(&real, real.clone() - one.clone()));
+		c.push(mul(&pb, pb.clone() - one.clone()));
 		let rc: AB::Expr = (0..4).map(|k| f[fixed::RC + k].clone()).sum();
-		let checked: AB::Expr = (0..4)
-			.map(|k| f[fixed::RC + k].clone() * local[col::VREG + k].clone())
-			.sum();
-		let bits: AB::Expr = (0..16).map(|i| x(&local, i) * constant(1 << i)).sum();
-		builder.assert_zero(checked - rc.clone() * bits);
+		let checked = (0..4).fold(AB::Expr::ZERO, |sum, k| sum + mul(&f[fixed::RC + k], local[col::VREG + k].clone()));
+		c.push(checked - mul(&rc, from_bits(&local[col::X..col::X + 16])));
 		for i in 0..16 {
-			builder.assert_zero(rc.clone() * x(&local, i) * (AB::Expr::ONE - x(&local, i)));
+			c.push(mul(&rc, mul(&x(&local, i), x(&local, i) - one.clone())));
 		}
 		// The last bit of each position limb.
-		builder.assert_zero((f[fixed::RLOAD].clone() + f[fixed::ROOT].clone()) * (r.clone() - pb.clone()));
+		c.push(mul(&(f[fixed::RLOAD].clone() + f[fixed::ROOT].clone()), r.clone() - pb.clone()));
+		assert_all(builder, c);
 
-		let mut t = builder.when_transition();
-		for k in 0..8 {
-			t.assert_zero(f[fixed::CHAIN].clone() * (input(&next, 8 + k) - output(8 + k)));
-			t.assert_zero(f[fixed::TAG_NEXT].clone() * (input(&next, k) - output(k)));
-		}
-		for k in 0..16 {
-			t.assert_zero(f[fixed::HOLD_X].clone() * (x(&next, k) - x(&local, k)));
-		}
 		for k in 0..4 {
-			t.assert_zero(f[fixed::PRE_C1].clone() * (input(&next, 4 + k) - output(k)));
-			t.assert_zero(f[fixed::PRE_C1].clone() * (x(&next, k) - output(4 + k)));
-			t.assert_zero(f[fixed::AT_C1].clone() * (input(&next, k) - x(&local, k)));
-			t.assert_zero(f[fixed::AT_C1].clone() * input(&next, 4 + k));
-			t.assert_zero(
-				next[col::ACC + k].clone() - local[col::ACC + k].clone() - f[fixed::SIGN].clone() * input(&local, k),
-			);
-			t.assert_zero(f[fixed::HOLD_V].clone() * (next[col::VREG + k].clone() - local[col::VREG + k].clone()));
+			t.push(next[col::ACC + k].clone() - local[col::ACC + k].clone() - mul(&f[fixed::SIGN], input(&local, k)));
 		}
-		t.assert_zero(f[fixed::HOLD_R].clone() * (next[col::R].clone() - r.clone()));
-		t.assert_zero(f[fixed::HOLD_H].clone() * (next[col::H].clone() - h.clone()));
-		t.assert_zero(f[fixed::HOLD_REAL].clone() * (next[col::REAL].clone() - real));
-		t.assert_zero(f[fixed::RLOAD].clone() * (next[col::R].clone() - h));
-		t.assert_zero(
-			(f[fixed::M_CONT].clone() - f[fixed::RLOAD].clone()) * (r - next[col::R].clone() * constant(2) - pb),
-		);
+		t.push(mul(&(f[fixed::M_CONT].clone() - f[fixed::RLOAD].clone()), r - next[col::R].clone().double() - pb));
 		// Merkle levels: the next row is (node, sibling), or (sibling, node) when its position bit is 1.
 		let next_pb = next[col::PB].clone();
+		let left = one.clone() - next_pb.clone();
+		let first_left = mul(&f[fixed::M_FIRST], left.clone());
+		let first_right = mul(&f[fixed::M_FIRST], next_pb.clone());
+		let cont_left = mul(&f[fixed::M_CONT], left);
+		let cont_right = mul(&f[fixed::M_CONT], next_pb);
 		for k in 0..8 {
-			let left = AB::Expr::ONE - next_pb.clone();
-			t.assert_zero(
-				f[fixed::M_FIRST].clone()
-					* (left.clone() * (input(&next, k) - output(k))
-						+ next_pb.clone() * (input(&next, 8 + k) - output(k))),
-			);
-			t.assert_zero(
-				f[fixed::M_CONT].clone()
-					* (left * (input(&next, k) - jive(k)) + next_pb.clone() * (input(&next, 8 + k) - jive(k))),
-			);
+			t.push(mul(&first_left, input(&next, k) - output(k)) + mul(&first_right, input(&next, 8 + k) - output(k)));
+			let node = jive(k);
+			t.push(mul(&cont_left, input(&next, k) - node.clone()) + mul(&cont_right, input(&next, 8 + k) - node));
 		}
+		let transition = builder.is_transition();
+		assert_all(builder, t.into_iter().map(|e| mul(&transition, e)).collect());
 
-		let mut first = builder.when_first_row();
-		for k in 0..4 {
-			first.assert_zero(local[col::ACC + k].clone());
-		}
+		let first_row = builder.is_first_row();
+		assert_all(
+			builder,
+			(0..4)
+				.map(|k| mul(&first_row, local[col::ACC + k].clone()))
+				.collect(),
+		);
 
 		// The value balance as integers: sum(inputs) = sum(outputs) + amount + fee. Each limb difference is
 		// small, so carries c in [-4, 3] (three bits each in X[0..9]) settle it exactly.
-		let mut last = builder.when_last_row();
-		let carry = |c: usize| {
-			x(&local, 3 * c) + x(&local, 3 * c + 1) * constant(2) + x(&local, 3 * c + 2) * constant(4) - constant(4)
-		};
+		let mut l: Vec<AB::Expr> = Vec::with_capacity(16);
+		let carry = |c: usize| from_bits(&local[col::X + 3 * c..col::X + 3 * c + 3]) - constant(4);
 		let diff =
 			|k: usize| local[col::ACC + k].clone() - public[pv::AMOUNT + k].clone() - public[pv::FEE + k].clone();
 		for i in 0..9 {
-			last.assert_bool(x(&local, i));
+			l.push(mul(&x(&local, i), x(&local, i) - one.clone()));
 		}
-		last.assert_zero(diff(0) - carry(0) * constant(1 << 16));
-		last.assert_zero(diff(1) + carry(0) - carry(1) * constant(1 << 16));
-		last.assert_zero(diff(2) + carry(1) - carry(2) * constant(1 << 16));
-		last.assert_zero(diff(3) + carry(2));
+		let base = constant(1 << 16);
+		l.push(diff(0) - mul(&carry(0), base.clone()));
+		l.push(diff(1) + carry(0) - mul(&carry(1), base.clone()));
+		l.push(diff(2) + carry(1) - mul(&carry(2), base));
+		l.push(diff(3) + carry(2));
 		// Distinct nullifiers: X[9] inverts a combination of their difference.
-		let nf_diff: AB::Expr = (0..8)
-			.map(|k| (public[pv::NF0 + k].clone() - public[pv::NF1 + k].clone()) * constant(NF_DIFF_COEFFS[k]))
-			.sum();
-		last.assert_one(x(&local, 9) * nf_diff);
+		let nf_diff = (0..8).fold(AB::Expr::ZERO, |sum, k| {
+			sum + mul(&constant(NF_DIFF_COEFFS[k]), public[pv::NF0 + k].clone() - public[pv::NF1 + k].clone())
+		});
+		l.push(mul(&x(&local, 9), nf_diff) - one);
 		// D takes part in a constraint too.
-		let d: AB::Expr = (0..16)
-			.map(|k| public[pv::D + k].clone() * constant(D_COEFFS[k]))
-			.sum();
-		last.assert_eq(x(&local, 10), d);
+		let d = (0..16).fold(AB::Expr::ZERO, |sum, k| sum + mul(&constant(D_COEFFS[k]), public[pv::D + k].clone()));
+		l.push(x(&local, 10) - d);
+		let last_row = builder.is_last_row();
+		assert_all(builder, l.into_iter().map(|e| mul(&last_row, e)).collect());
 	}
+}
+
+#[inline(never)]
+fn external_layer<E: PrimeCharacteristicRing>(state: &mut [E; 16]) {
+	GenericPoseidon2LinearLayersKoalaBear::external_linear_layer(state);
 }
 
 fn eval_permutation<AB: AirBuilder<F = KoalaBear>>(builder: &mut AB, local: &[AB::Expr]) {
 	let mut state: [AB::Expr; 16] = core::array::from_fn(|i| local[col::IN + i].clone());
-	GenericPoseidon2LinearLayersKoalaBear::external_linear_layer(&mut state);
+	external_layer(&mut state);
+	let mut constraints = Vec::with_capacity(8 * 16 + 20);
 	let mut column = col::FULL_INITIAL;
 	for constants in KOALABEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL.iter() {
-		full_round(builder, &mut state, constants, &local[column..column + 16]);
+		full_round(&mut constraints, &mut state, constants, &local[column..column + 16]);
 		column += 16;
 	}
 	for constant in KOALABEAR_POSEIDON2_RC_16_INTERNAL {
-		state[0] += AB::Expr::from(constant);
-		state[0] = state[0].cube();
-		builder.assert_eq(state[0].clone(), local[column].clone());
-		state[0] = local[column].clone();
-		GenericPoseidon2LinearLayersKoalaBear::internal_linear_layer(&mut state);
+		partial_round(&mut constraints, &mut state, constant, &local[column]);
 		column += 1;
 	}
 	for constants in KOALABEAR_POSEIDON2_RC_16_EXTERNAL_FINAL.iter() {
-		full_round(builder, &mut state, constants, &local[column..column + 16]);
+		full_round(&mut constraints, &mut state, constants, &local[column..column + 16]);
 		column += 16;
 	}
 	debug_assert_eq!(column, col::PERMUTATION);
+	assert_all(builder, constraints);
 }
 
-fn full_round<AB: AirBuilder<F = KoalaBear>>(
-	builder: &mut AB,
-	state: &mut [AB::Expr; 16],
+#[inline(never)]
+fn full_round<E: PrimeCharacteristicRing + From<KoalaBear>>(
+	constraints: &mut Vec<E>,
+	state: &mut [E; 16],
 	constants: &[KoalaBear; 16],
-	post: &[AB::Expr],
+	post: &[E],
 ) {
 	for (value, constant) in state.iter_mut().zip(constants) {
-		*value += AB::Expr::from(*constant);
+		*value += E::from(*constant);
 		*value = value.cube();
 	}
-	GenericPoseidon2LinearLayersKoalaBear::external_linear_layer(state);
+	external_layer(state);
 	for (value, post) in state.iter_mut().zip(post) {
-		builder.assert_eq(value.clone(), post.clone());
+		constraints.push(value.clone() - post.clone());
 		*value = post.clone();
 	}
+}
+
+#[inline(never)]
+fn partial_round<E: PrimeCharacteristicRing + From<KoalaBear>>(
+	constraints: &mut Vec<E>,
+	state: &mut [E; 16],
+	constant: KoalaBear,
+	post: &E,
+) {
+	state[0] += E::from(constant);
+	constraints.push(state[0].cube() - post.clone());
+	state[0] = post.clone();
+	GenericPoseidon2LinearLayersKoalaBear::internal_linear_layer(state);
 }
 
 /// The permutation's trace cells for one input state: the 164 cells of `col::IN..col::PERMUTATION`.

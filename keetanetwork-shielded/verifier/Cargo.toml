@@ -8,8 +8,9 @@ repository.workspace = true
 
 [features]
 default = []
-# For the verifier contract: trust the AIR's degree instead of a symbolic pass (smaller code).
-contract = ["p3-uni-stark/skip-symbolic"]
+# For the verifier contract: trust the AIR's degree instead of a symbolic pass (smaller code), and define
+# `p3_fri_external_lc` so the DEEP combinations run through `keeta_koalabear` on sBPF.
+contract = ["p3-uni-stark/skip-symbolic", "p3-fri/external-lc"]
 
 [dependencies]
 keetanetwork-shielded-air.workspace = true
