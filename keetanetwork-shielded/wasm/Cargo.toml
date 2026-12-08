@@ -1,0 +1,16 @@
+[package]
+name = "keetanetwork-shielded-wasm"
+description = "WebAssembly bindings of the Keeta shielded pool for the wallet and the relayer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+keetanetwork-shielded-core = { workspace = true, features = ["abi", "hpke"] }
+wasm-bindgen.workspace = true
+js-sys.workspace = true
+sha2.workspace = true
