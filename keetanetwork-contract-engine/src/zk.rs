@@ -530,4 +530,133 @@ mod tests {
 		let evals: Vec<u32> = (1..=10).collect();
 		assert_eq!(koalabear(op::FRI_FOLD, &evals, &params, &rows).unwrap(), evals[5..]);
 	}
+
+	/// Nanoseconds per call of `f`, the least of five runs of at least 50 ms.
+	fn time(mut f: impl FnMut()) -> f64 {
+		use std::time::{Duration, Instant};
+		let mut best = f64::MAX;
+		for _ in 0..5 {
+			let (start, mut calls) = (Instant::now(), 0u32);
+			while calls == 0 || start.elapsed() < Duration::from_millis(50) {
+				f();
+				calls += 1;
+			}
+			best = best.min(start.elapsed().as_nanos() as f64 / f64::from(calls));
+		}
+		best
+	}
+
+	/// The native times the gas prices come from (SPEC h): run with
+	/// `cargo test --release -p keetanetwork-contract-engine gas_benchmark -- --ignored --nocapture`.
+	#[test]
+	#[ignore]
+	fn gas_benchmark() {
+		use std::hint::black_box;
+
+		use keetanetwork_account::account::AccountSigner;
+		use keetanetwork_account::doc_utils::{
+			create_ed25519_test_keys, create_secp256k1_test_keys, create_secp256r1_test_keys,
+		};
+		use keetanetwork_account::{AccountVerifier, GenericAccount};
+		use sha2::{Digest, Sha256};
+
+		let mut seed = 0x1234_5678u32;
+		let mut words = |n: usize| -> Vec<u32> {
+			(0..n)
+				.map(|_| {
+					seed ^= seed << 13;
+					seed ^= seed >> 17;
+					seed ^= seed << 5;
+					1 + seed % (P - 1)
+				})
+				.collect()
+		};
+		// Per unit: the time of a large call less a one-unit call, over the extra units.
+		let per_unit = |large: f64, small: f64, units: usize| (large - small) / (units - 1) as f64;
+		let mut rows: Vec<(&str, f64, f64)> = Vec::new();
+
+		let states = words(64 * WIDTH);
+		let (large, small) =
+			(time(|| drop(black_box(permute(&states)))), time(|| drop(black_box(permute(&states[..WIDTH])))));
+		rows.push(("permutation (permute)", per_unit(large, small, 64), small));
+		let input = words(256 * 2 * DIGEST);
+		let (large, small) =
+			(time(|| drop(black_box(compress(&input)))), time(|| drop(black_box(compress(&input[..2 * DIGEST])))));
+		rows.push(("permutation (compress)", per_unit(large, small, 256), small));
+		let input = words(1024);
+		let (large, small) =
+			(time(|| drop(black_box(hash(7, &input)))), time(|| drop(black_box(hash(7, &input[..DIGEST])))));
+		rows.push(("permutation (hash, per 8 elements)", per_unit(large, small, 128), small));
+		let path = words(33 * DIGEST);
+		let (large, small) = (
+			time(|| drop(black_box(merkle(&path, 0x5555_5555)))),
+			time(|| drop(black_box(merkle(&path[..2 * DIGEST], 1)))),
+		);
+		rows.push(("permutation (merkle, per level)", per_unit(large, small, 32), small));
+
+		let n = MAX_N;
+		let (a, b, base) = (words(n * EXT), words(n * EXT), words(n));
+		for (name, op, b) in [
+			("EXT_ADD", op::EXT_ADD, &b),
+			("EXT_SUB", op::EXT_SUB, &b),
+			("EXT_MUL", op::EXT_MUL, &b),
+			("EXT_MUL_BASE", op::EXT_MUL_BASE, &base),
+			("EXT_INV", op::EXT_INV, &b),
+			("EXT_DOT_BASE", op::EXT_DOT_BASE, &base),
+			("EXT_DOT", op::EXT_DOT, &b),
+			("BASE_INV", op::BASE_INV, &b),
+		] {
+			let a = if op == op::BASE_INV {
+				&base
+			} else {
+				&a
+			};
+			let (all, one) = (shape(op, n as u64).unwrap(), shape(op, 1).unwrap());
+			let (large, small) = (
+				time(|| drop(black_box(koalabear(op, &a[..all.a], &b[..all.b], &[])))),
+				time(|| drop(black_box(koalabear(op, &a[..one.a], &b[..one.b], &[])))),
+			);
+			rows.push((name, per_unit(large, small, n), small));
+		}
+		for log_arity in 1..=MAX_LOG_ARITY {
+			let mut params = Vec::new();
+			for i in 0..MAX_FOLD {
+				params.extend(words(EXT));
+				params.extend([(i * 7 % 1024) as u32, 10, log_arity as u32]);
+			}
+			let evals = words(MAX_FOLD * (EXT << log_arity));
+			let (all, a_len) = fold_rows(&params).unwrap();
+			let (one, one_len) = fold_rows(&params[..FOLD_PARAMS]).unwrap();
+			let (large, small) = (
+				time(|| drop(black_box(koalabear(op::FRI_FOLD, &evals[..a_len], &params, &all)))),
+				time(|| drop(black_box(koalabear(op::FRI_FOLD, &evals[..one_len], &params[..FOLD_PARAMS], &one)))),
+			);
+			rows.push((
+				["FRI_FOLD arity 2", "FRI_FOLD arity 4", "FRI_FOLD arity 8"][log_arity - 1],
+				per_unit(large, small, MAX_FOLD),
+				small,
+			));
+		}
+
+		let bytes = vec![0x5a_u8; 65_536];
+		let (large, small) =
+			(time(|| _ = black_box(Sha256::digest(&bytes))), time(|| _ = black_box(Sha256::digest(&bytes[..1]))));
+		let sha_byte = per_unit(large, small, bytes.len());
+		let message = b"quote:USD/EUR:0.92:expires:1767225900000";
+		let signers: Vec<(&str, GenericAccount)> = vec![
+			("VERIFY ed25519", create_ed25519_test_keys(Some(&[41; 32])).2.into()),
+			("VERIFY secp256k1", create_secp256k1_test_keys(Some(&[42; 32])).2.into()),
+			("VERIFY secp256r1", create_secp256r1_test_keys(Some(&[43; 32])).2.into()),
+		];
+		println!("{:<36} {:>10} {:>12}", "unit", "ns/unit", "ns one unit");
+		for (name, per, one) in &rows {
+			println!("{name:<36} {per:>10.2} {one:>12.1}");
+		}
+		println!("{:<36} {:>10.3} {:>12.1}", "SHA-256 per byte (gas 0.5)", sha_byte, small);
+		for (name, signer) in &signers {
+			let signature = signer.sign(message, None).unwrap();
+			let ns = time(|| assert!(signer.verify(black_box(message), &signature, None).is_ok()));
+			println!("{:<36} {:>10.0} {:>12}", format!("{name} (gas 25,000)"), ns, "");
+		}
+	}
 }
