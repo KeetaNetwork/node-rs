@@ -1,0 +1,13 @@
+[package]
+name = "keetanetwork-shielded-air"
+description = "The keeta-spend-v1 AIR of the Keeta shielded pool, shared by its prover and verifier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+p3-air.workspace = true
+p3-field.workspace = true
+p3-koala-bear.workspace = true
+p3-poseidon2.workspace = true

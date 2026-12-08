@@ -1,8 +1,8 @@
 //! The proof system descriptor and its SHA-256, CONFIG_HASH (SPEC a).
 
-/// Main trace width of `keeta-spend-v1`. Provisional until the CIRCUIT track fixes the AIR.
-pub const AIR_WIDTH: u32 = 220;
-/// log2 of the trace height with hiding. Provisional until the CIRCUIT track fixes the AIR.
+/// Main trace width of `keeta-spend-v1`. Fixed by the AIR (keetanetwork-shielded-air).
+pub const AIR_WIDTH: u32 = 192;
+/// log2 of the trace height with hiding. Fixed by the AIR (keetanetwork-shielded-air).
 pub const DEGREE_BITS: u32 = 8;
 
 pub const DESCRIPTOR: &str = "KEETA-SHIELDED-STARK-v1
@@ -13,13 +13,13 @@ pcs=hiding-fri:random_codewords=5:salt_elems=5
 fri=log_blowup=10:max_log_arity=3:log_final_poly_len=6:num_queries=13:query_pow=0:commit_pow=0:batch_pow=0:cap_height=0
 hash=sha256
 transcript=serializing32:hash-challenger:sha256:init=config-hash
-air=keeta-spend-v1:width=220:degree_bits=8:public_values=64
+air=keeta-spend-v1:width=192:degree_bits=8:public_values=64
 poseidon2=koalabear:w16:rf8:rp20:sbox3:plonky3-default
 ";
 
 /// SHA-256(DESCRIPTOR); a test keeps the two in step.
 pub const CONFIG_HASH: [u8; 32] =
-	crate::encode::hex32("536d4092464a99ffc9de5a80d2255a23bd5a598a496b6964781de7596f4c0439");
+	crate::encode::hex32("47390e93a002e4e0ca0968e6528ba18a0a62dedb1aa7402dd167542770ea5ee1");
 
 #[cfg(test)]
 mod tests {
