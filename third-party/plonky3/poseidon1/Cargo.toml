@@ -1,0 +1,20 @@
+[package]
+name = "p3-poseidon1"
+description = "A generic implementation of the Poseidon1 permutation for cryptographic hash constructions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+p3-field.workspace = true
+p3-mds.workspace = true
+p3-symmetric.workspace = true
+
+rand.workspace = true
+
+[lints]
+workspace = true

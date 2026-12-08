@@ -1,0 +1,107 @@
+diff --git a/air/src/symbolic/fold.rs b/air/src/symbolic/fold.rs
+index 5fb8e3d..50e35f9 100644
+--- a/air/src/symbolic/fold.rs
++++ b/air/src/symbolic/fold.rs
+@@ -2,7 +2,15 @@
+ 
+ use alloc::vec::Vec;
+ 
+-use hashbrown::HashMap;
++// scratch patch: deterministic hasher (sBPF has no writable statics for foldhash's global seed)
++#[derive(Default, Clone, Copy)]
++pub(crate) struct PtrHasher(u64);
++impl core::hash::Hasher for PtrHasher {
++    fn finish(&self) -> u64 { self.0 }
++    fn write(&mut self, bytes: &[u8]) { for b in bytes { self.0 = (self.0 ^ *b as u64).wrapping_mul(0x100000001b3); } }
++    fn write_usize(&mut self, i: usize) { self.0 = (i as u64).wrapping_mul(0x9E3779B97F4A7C15).rotate_left(29); }
++}
++type HashMap<K, V> = hashbrown::HashMap<K, V, core::hash::BuildHasherDefault<PtrHasher>>;
+ use p3_field::{ExtensionField, Field};
+ 
+ use super::{BaseLeaf, ExtLeaf, SymbolicExpr, SymbolicExpression, SymbolicExpressionExt};
+@@ -68,7 +76,7 @@ pub fn fold_symbolic_expressions<'a, A: 'a, V: SymbolicExprVisitor<'a, A>>(
+     if roots.is_empty() {
+         return Vec::new();
+     }
+-    let mut cache = HashMap::with_capacity(16);
++    let mut cache = HashMap::with_capacity_and_hasher(16, Default::default());
+     let mut stack = Vec::with_capacity(16);
+     roots
+         .iter()
+@@ -232,7 +240,7 @@ pub fn resolve_symbolic_expressions_ext<
+         roots,
+         &mut ExtensionResolver {
+             builder,
+-            bases: HashMap::new(),
++            bases: HashMap::default(),
+             base_stack: Vec::new(),
+         },
+     )
+diff --git a/air/src/symbolic/next_row.rs b/air/src/symbolic/next_row.rs
+index a2665b3..878faaf 100644
+--- a/air/src/symbolic/next_row.rs
++++ b/air/src/symbolic/next_row.rs
+@@ -4,7 +4,8 @@ use alloc::vec;
+ use alloc::vec::Vec;
+ use core::fmt;
+ 
+-use hashbrown::HashMap;
++use crate::symbolic::fold::PtrHasher;
++type HashMap<K, V> = hashbrown::HashMap<K, V, core::hash::BuildHasherDefault<PtrHasher>>;
+ use p3_field::{ExtensionField, Field};
+ use thiserror::Error;
+ 
+@@ -123,7 +124,7 @@ impl<F: Field, EF: ExtensionField<F>> SymbolicConstraints<F, EF> {
+         let extension_roots: Vec<_> = self.extension_constraints.iter().collect();
+         let mut ext_reads = ExtNextRowReads {
+             inner: &mut reads,
+-            bases: HashMap::new(),
++            bases: HashMap::default(),
+             base_stack: Vec::new(),
+         };
+         fold_symbolic_expressions(&extension_roots, &mut ext_reads);
+diff --git a/uni-stark/Cargo.toml b/uni-stark/Cargo.toml
+index 55e5442..74dbb46 100644
+--- a/uni-stark/Cargo.toml
++++ b/uni-stark/Cargo.toml
+@@ -11,6 +11,7 @@ categories.workspace = true
+ 
+ [features]
+ parallel = ["p3-maybe-rayon/parallel"]
++skip-symbolic = []
+ 
+ [dependencies]
+ p3-air.workspace = true
+diff --git a/uni-stark/src/verifier.rs b/uni-stark/src/verifier.rs
+index 074775a..a7f91f6 100644
+--- a/uni-stark/src/verifier.rs
++++ b/uni-stark/src/verifier.rs
+@@ -645,6 +645,15 @@ where
+     // Why: with an empty declaration the next row is never opened, and the constraints fold zeros for it.
+     // An AIR reading such a row would otherwise fail as an opaque evaluation mismatch.
+     let base_degree = 1usize << base_degree_bits;
++    // scratch patch: skip verify-time symbolic evaluation, trusting the AIR's degree hint
++    #[cfg(feature = "skip-symbolic")]
++    let log_num_quotient_chunks = {
++        let _ = (&layout, base_degree);
++        let degree = air.max_constraint_degree().expect("degree hint");
++        p3_util::log2_ceil_usize((degree + config.is_zk()).max(2) - 1)
++    };
++    #[cfg(not(feature = "skip-symbolic"))]
++    let log_num_quotient_chunks = {
+     let constraints = AirConstraints::<Val<SC>>::evaluate(air, layout);
+     constraints
+         .check_next_row_reads()
+@@ -655,8 +664,10 @@ where
+                 column,
+             }
+         })?;
+-    let log_num_quotient_chunks = constraints
+-        .log_num_quotient_chunks(pcs.natural_domain_for_degree(base_degree), config.is_zk());
++    constraints
++        .log_num_quotient_chunks(pcs.natural_domain_for_degree(base_degree), config.is_zk())
++    };
++    
+     let (_, num_quotient_chunks) = checked_log_size_sum(log_num_quotient_chunks, config.is_zk())
+         .ok_or_else(|| InvalidProofShapeError::QuotientDomainTooLarge {
+             air: None,

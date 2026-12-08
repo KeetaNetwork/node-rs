@@ -1,0 +1,27 @@
+[package]
+name = "p3-air"
+description = "Defines the Algebraic Intermediate Representation (AIR) interface and supporting utilities for STARK provers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[package.metadata.plonky3.ci]
+test-features = ["testing"]
+
+[features]
+testing = []
+
+[dependencies]
+hashbrown.workspace = true
+p3-field.workspace = true
+p3-matrix.workspace = true
+serde = { workspace = true, features = ["derive", "alloc"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

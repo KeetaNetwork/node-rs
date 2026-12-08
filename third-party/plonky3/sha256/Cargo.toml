@@ -1,0 +1,26 @@
+[package]
+name = "p3-sha256"
+description = "Plonky3 hash trait implementations for the SHA2-256 hash function."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+# Criterion pulls Rayon transitively, which does not build for WASI.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+cpufeatures.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+p3-symmetric.workspace = true
+p3-util.workspace = true
+
+sha2.workspace = true
+
+[lints]
+workspace = true
