@@ -12,6 +12,9 @@ examples and tests, and the workspace manifest lists only these crates. `patches
 1. `air/src/symbolic/fold.rs`, `air/src/symbolic/next_row.rs`: a fixed hasher for the symbolic folding maps,
    because sBPF has no writable statics for foldhash's global seed.
 2. `uni-stark`: a `skip-symbolic` feature for the on-chain verifier.
+3. `fri`: an `external-lc` feature. `open_inputs` asks the embedder's `p3_fri_external_lc` (given the field types'
+   `TypeId`s) for each DEEP linear combination before computing it itself, so an on-chain verifier can use the
+   engine's `keeta_koalabear` `EXT_DOT_BASE`. The sum is the same field element either way.
 
 No patch changes a transcript, an encoding or an arithmetic result. Record any new patch here and in
 `patches.diff`.

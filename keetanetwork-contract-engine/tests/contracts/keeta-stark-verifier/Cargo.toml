@@ -18,7 +18,7 @@ p3-challenger = { path = "../../../../third-party/plonky3/challenger" }
 p3-commit = { path = "../../../../third-party/plonky3/commit" }
 p3-dft = { path = "../../../../third-party/plonky3/dft" }
 p3-field = { path = "../../../../third-party/plonky3/field" }
-p3-fri = { path = "../../../../third-party/plonky3/fri" }
+p3-fri = { path = "../../../../third-party/plonky3/fri", features = ["external-lc"] }
 p3-koala-bear = { path = "../../../../third-party/plonky3/koala-bear" }
 p3-merkle-tree = { path = "../../../../third-party/plonky3/merkle-tree" }
 p3-poseidon2 = { path = "../../../../third-party/plonky3/poseidon2" }

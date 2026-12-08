@@ -11,6 +11,8 @@ categories.workspace = true
 
 [features]
 parallel = ["p3-maybe-rayon/parallel"]
+# Lets the embedder compute the DEEP linear combinations (`p3_fri_external_lc`).
+external-lc = []
 
 [dependencies]
 p3-challenger.workspace = true

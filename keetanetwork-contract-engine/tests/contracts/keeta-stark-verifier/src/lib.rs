@@ -24,7 +24,7 @@ use p3_field::extension::QuinticTrinomialExtensionField;
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_fri::FriParameters;
 use p3_koala_bear::KoalaBear;
-use p3_symmetric::{CompressionFunctionFromHasher, CryptographicHasher, SerializingHasher};
+use p3_symmetric::{CompressionFunctionFromHasher, CryptographicHasher};
 use p3_uni_stark::{verify, Proof, StarkConfig};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -70,9 +70,38 @@ impl CryptographicHasher<u8, [u8; 32]> for KeetaSha256 {
 	}
 }
 
-type FieldHash = SerializingHasher<KeetaSha256>;
+/// The leaf hash of `SerializingHasher<KeetaSha256>` (SHA-256 of each
+/// element's Montgomery `u32`, little-endian), hashing the opened rows in
+/// place instead of collecting them byte by byte.
+#[derive(Clone, Copy, Default)]
+pub struct FieldSha256;
+
+const _: () = assert!(cfg!(target_endian = "little") && core::mem::size_of::<Val>() == 4);
+
+fn as_bytes(values: &[Val]) -> &[u8] {
+	// SAFETY: `KoalaBear` is `repr(transparent)` over the Montgomery `u32`
+	// that `SerializingHasher` serializes, and the target is little-endian.
+	unsafe { core::slice::from_raw_parts(values.as_ptr().cast(), core::mem::size_of_val(values)) }
+}
+
+impl CryptographicHasher<Val, [u8; 32]> for FieldSha256 {
+	fn hash_iter<I: IntoIterator<Item = Val>>(&self, input: I) -> [u8; 32] {
+		let values: Vec<Val> = input.into_iter().collect();
+		self.hash_slice(&values)
+	}
+
+	fn hash_iter_slices<'a, I: IntoIterator<Item = &'a [Val]>>(&self, input: I) -> [u8; 32] {
+		let parts: Vec<&[u8]> = input.into_iter().map(as_bytes).collect();
+		KeetaSha256.hash_iter_slices(parts)
+	}
+
+	fn hash_slice(&self, input: &[Val]) -> [u8; 32] {
+		keetanetwork_contract_std::sha256(&[as_bytes(input)])
+	}
+}
+
 type Compress = CompressionFunctionFromHasher<KeetaSha256, 2, 32>;
-type ValMmcs = p3_merkle_tree::MerkleTreeHidingMmcs<Val, u8, FieldHash, Compress, StdRng, 2, 32, 5>;
+type ValMmcs = p3_merkle_tree::MerkleTreeHidingMmcs<Val, u8, FieldSha256, Compress, StdRng, 2, 32, 5>;
 type ChallengeMmcs = ExtensionMmcs<Val, Challenge, ValMmcs>;
 type Pcs = p3_fri::HidingFriPcs<Val, Radix2DitParallel<Val>, ValMmcs, ChallengeMmcs, StdRng>;
 type Challenger = SerializingChallenger32<Val, HashChallenger<u8, KeetaSha256, 32>>;
@@ -80,8 +109,7 @@ type Config = StarkConfig<Pcs, Challenge, Challenger>;
 
 #[inline(never)]
 fn config() -> Config {
-	let mmcs =
-		ValMmcs::new(FieldHash::new(KeetaSha256), Compress::new(KeetaSha256), CAP_HEIGHT, StdRng::seed_from_u64(0));
+	let mmcs = ValMmcs::new(FieldSha256, Compress::new(KeetaSha256), CAP_HEIGHT, StdRng::seed_from_u64(0));
 	let fri = FriParameters {
 		log_blowup: LOG_BLOWUP,
 		log_final_poly_len: LOG_FINAL_POLY_LEN,
@@ -122,6 +150,68 @@ pub fn check(data: &[u8]) -> Result<(), &'static str> {
 		return Err("verifier: wrong trace size");
 	}
 	verify(&config(), &StandInAir, &proof, &public).map_err(|_| "verifier: proof rejected")
+}
+
+/// `2^-32 mod p`: a product of two Montgomery forms (`aR * bR`) times this
+/// is the Montgomery form of `ab`.
+const MONTGOMERY_INVERSE: u64 = 0x3f01_0000;
+
+/// The DEEP linear combinations of `p3_fri::verifier::open_inputs` through
+/// `keeta_koalabear`'s `EXT_DOT_BASE`, fed the Montgomery forms directly.
+///
+/// # Safety
+///
+/// `p3_fri`'s contract: the pointers hold `n` challenges, `n` values and one
+/// challenge of the types the `TypeId`s name.
+#[no_mangle]
+pub unsafe fn p3_fri_external_lc(
+	val: core::any::TypeId,
+	challenge: core::any::TypeId,
+	coeffs: *const u8,
+	values: *const u8,
+	n: usize,
+	out: *mut u8,
+) -> bool {
+	use core::any::TypeId;
+	use keetanetwork_contract_std::abi::zk::{op, EXT, MAX_N, P};
+	if !cfg!(target_os = "solana") || val != TypeId::of::<Val>() || challenge != TypeId::of::<Challenge>() || n > MAX_N
+	{
+		return false;
+	}
+	const _: () = assert!(core::mem::size_of::<Challenge>() == 4 * EXT);
+	// SAFETY: `Val` and `Challenge` are `repr(transparent)` over their
+	// Montgomery `u32` words (one and five), as the `TypeId`s confirm.
+	let (coeffs, values, out) = unsafe {
+		(
+			core::slice::from_raw_parts(coeffs.cast::<u32>(), n * EXT),
+			core::slice::from_raw_parts(values.cast::<u32>(), n),
+			core::slice::from_raw_parts_mut(out.cast::<u32>(), EXT),
+		)
+	};
+	keetanetwork_contract_std::zk::koalabear(op::EXT_DOT_BASE, out, coeffs, values, n);
+	for word in out.iter_mut() {
+		*word = (*word as u64 * MONTGOMERY_INVERSE % P as u64) as u32;
+	}
+	true
+}
+
+#[cfg(test)]
+mod tests {
+	use p3_symmetric::SerializingHasher;
+
+	use super::*;
+
+	#[test]
+	fn the_leaf_hash_is_the_serializing_hash() {
+		let values: Vec<Val> = (0..37u32)
+			.map(|i| Val::from_u32(i.wrapping_mul(0x9e37_79b9) % 0x7f00_0001))
+			.collect();
+		let reference = SerializingHasher::new(KeetaSha256);
+		let expected: [u8; 32] = reference.hash_iter_slices([&values[..5], &values[5..]]);
+		assert_eq!(FieldSha256.hash_iter_slices([&values[..5], &values[5..]]), expected);
+		assert_eq!(FieldSha256.hash_slice(&values), expected);
+		assert_eq!(FieldSha256.hash_iter(values.iter().copied()), expected);
+	}
 }
 
 #[cfg(target_os = "solana")]

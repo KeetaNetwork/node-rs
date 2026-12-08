@@ -60,6 +60,83 @@ index a2665b3..878faaf 100644
              base_stack: Vec::new(),
          };
          fold_symbolic_expressions(&extension_roots, &mut ext_reads);
+diff --git a/fri/Cargo.toml b/fri/Cargo.toml
+index 1c2400d..b5aafa0 100644
+--- a/fri/Cargo.toml
++++ b/fri/Cargo.toml
+@@ -11,6 +11,8 @@ categories.workspace = true
+ 
+ [features]
+ parallel = ["p3-maybe-rayon/parallel"]
++# Lets the embedder compute the DEEP linear combinations (`p3_fri_external_lc`).
++external-lc = []
+ 
+ [dependencies]
+ p3-challenger.workspace = true
+diff --git a/fri/src/verifier.rs b/fri/src/verifier.rs
+index 1caf548..f807a45 100644
+--- a/fri/src/verifier.rs
++++ b/fri/src/verifier.rs
+@@ -1445,7 +1445,7 @@ where
+                         // Note we just checked batch proofs to ensure mat_opening is correct.
+                         // x, z were sent by the verifier.
+                         // ps_at_z was sent to the verifier and we are using fri to prove it is correct.
+-                        let sum_at_x = Challenge::batched_linear_combination(
++                        let sum_at_x = linear_combination(
+                             &alpha_powers[offset..offset + mat_opening.len()],
+                             mat_opening,
+                         );
+@@ -1469,6 +1469,50 @@ where
+         .collect()
+ }
+ 
++/// `Challenge::batched_linear_combination(coeffs, values)`, or, with the `external-lc` feature, the
++/// embedder's `p3_fri_external_lc` when it computes it for these types.
++#[inline]
++fn linear_combination<Val: Field, Challenge: ExtensionField<Val>>(
++    coeffs: &[Challenge],
++    values: &[Val],
++) -> Challenge {
++    #[cfg(feature = "external-lc")]
++    {
++        let mut sum = Challenge::ZERO;
++        // SAFETY: the pointers and the count describe the live slices and `sum`; the embedder casts
++        // them only to the types whose `TypeId`s it was given.
++        let done = coeffs.len() == values.len()
++            && unsafe {
++                p3_fri_external_lc(
++                    core::any::TypeId::of::<Val>(),
++                    core::any::TypeId::of::<Challenge>(),
++                    coeffs.as_ptr().cast(),
++                    values.as_ptr().cast(),
++                    values.len(),
++                    (&raw mut sum).cast(),
++                )
++            };
++        if done {
++            return sum;
++        }
++    }
++    Challenge::batched_linear_combination(coeffs, values)
++}
++
++#[cfg(feature = "external-lc")]
++unsafe extern "Rust" {
++    /// Writes `sum_i coeffs[i] * values[i]` to `out` and returns true, or returns false to leave it
++    /// to the caller. `coeffs`, `values` and `out` point to `[Challenge]`, `[Val]` and `Challenge`.
++    fn p3_fri_external_lc(
++        val: core::any::TypeId,
++        challenge: core::any::TypeId,
++        coeffs: *const u8,
++        values: *const u8,
++        n: usize,
++        out: *mut u8,
++    ) -> bool;
++}
++
+ #[cfg(test)]
+ mod tests {
+     use alloc::vec;
 diff --git a/uni-stark/Cargo.toml b/uni-stark/Cargo.toml
 index 55e5442..74dbb46 100644
 --- a/uni-stark/Cargo.toml

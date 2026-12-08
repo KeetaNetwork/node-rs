@@ -1445,7 +1445,7 @@ where
                         // Note we just checked batch proofs to ensure mat_opening is correct.
                         // x, z were sent by the verifier.
                         // ps_at_z was sent to the verifier and we are using fri to prove it is correct.
-                        let sum_at_x = Challenge::batched_linear_combination(
+                        let sum_at_x = linear_combination(
                             &alpha_powers[offset..offset + mat_opening.len()],
                             mat_opening,
                         );
@@ -1467,6 +1467,50 @@ where
             Ok(reduced_openings.into_iter().rev().collect())
         })
         .collect()
+}
+
+/// `Challenge::batched_linear_combination(coeffs, values)`, or, with the `external-lc` feature, the
+/// embedder's `p3_fri_external_lc` when it computes it for these types.
+#[inline]
+fn linear_combination<Val: Field, Challenge: ExtensionField<Val>>(
+    coeffs: &[Challenge],
+    values: &[Val],
+) -> Challenge {
+    #[cfg(feature = "external-lc")]
+    {
+        let mut sum = Challenge::ZERO;
+        // SAFETY: the pointers and the count describe the live slices and `sum`; the embedder casts
+        // them only to the types whose `TypeId`s it was given.
+        let done = coeffs.len() == values.len()
+            && unsafe {
+                p3_fri_external_lc(
+                    core::any::TypeId::of::<Val>(),
+                    core::any::TypeId::of::<Challenge>(),
+                    coeffs.as_ptr().cast(),
+                    values.as_ptr().cast(),
+                    values.len(),
+                    (&raw mut sum).cast(),
+                )
+            };
+        if done {
+            return sum;
+        }
+    }
+    Challenge::batched_linear_combination(coeffs, values)
+}
+
+#[cfg(feature = "external-lc")]
+unsafe extern "Rust" {
+    /// Writes `sum_i coeffs[i] * values[i]` to `out` and returns true, or returns false to leave it
+    /// to the caller. `coeffs`, `values` and `out` point to `[Challenge]`, `[Val]` and `Challenge`.
+    fn p3_fri_external_lc(
+        val: core::any::TypeId,
+        challenge: core::any::TypeId,
+        coeffs: *const u8,
+        values: *const u8,
+        n: usize,
+        out: *mut u8,
+    ) -> bool;
 }
 
 #[cfg(test)]
