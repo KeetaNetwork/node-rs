@@ -1,0 +1,18 @@
+[package]
+name = "keeta-shielded-pool"
+description = "The shielded pool: one token's notes in a Poseidon2 commitment tree, spent with STARK proofs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+keetanetwork-contract-std = { path = "../../../../keetanetwork-contract-std" }
+# Layouts, ids and the binding message only: Poseidon2 and SHA-256 come from host functions.
+keetanetwork-shielded-core = { path = "../../../../keetanetwork-shielded/core", default-features = false, features = ["abi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

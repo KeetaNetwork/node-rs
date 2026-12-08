@@ -13,10 +13,17 @@
 # the contracts spell out their package fields rather than inheriting them.
 [workspace]
 resolver = "2"
-members = ["keeta-escrow", "keeta-pet", "keeta-pet-shop", "keeta-probe", "keeta-tip-jar", "keeta-stark-verifier", "keeta-zk-probe"]
+members = ["keeta-escrow", "keeta-pet", "keeta-pet-shop", "keeta-probe", "keeta-tip-jar", "keeta-shielded-pool", "keeta-stark-verifier", "keeta-zk-probe"]
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 overflow-checks = true
+
+# The shielded pool's verifier fits the code size limit only at these levels.
+[profile.release.package.keeta-stark-verifier]
+opt-level = "s"
+
+[profile.release.package.keetanetwork-shielded-verifier]
+opt-level = 2

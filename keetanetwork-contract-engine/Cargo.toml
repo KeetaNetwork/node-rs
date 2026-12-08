@@ -41,3 +41,6 @@ keeta-pet-shop = { path = "tests/contracts/keeta-pet-shop" }
 keeta-probe = { path = "tests/contracts/keeta-probe" }
 keeta-tip-jar = { path = "tests/contracts/keeta-tip-jar" }
 keeta-zk-probe = { path = "tests/contracts/keeta-zk-probe" }
+# The shielded pool's tests: notes, the tree and real proofs from the prover.
+keetanetwork-shielded-core = { path = "../keetanetwork-shielded/core", default-features = false, features = ["native"] }
+keetanetwork-shielded-prover = { path = "../keetanetwork-shielded/prover", default-features = false }

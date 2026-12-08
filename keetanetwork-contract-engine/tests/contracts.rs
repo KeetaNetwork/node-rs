@@ -1709,10 +1709,11 @@ fn zk_gas_is_charged_by_count_before_memory_is_read() {
 /// The network's most gas for one call (`MAX_CONTRACT_GAS_LIMIT`).
 const MAX_CALL_GAS: u64 = 10_000_000;
 
-/// A fixed proof of the stand-in AIR at the pool's configuration, as the
-/// verifier's instruction data (made by the verifier's `gen`).
-fn stark_proof(seed: u32) -> Vec<u8> {
-	let path = contracts_dir().join(format!("keeta-stark-verifier/proofs/standin-{seed}.bin"));
+/// A fixed-seed `keeta-spend-v1` proof (the prover's vectors), as the
+/// verifier's instruction data: the public values, then the proof.
+fn stark_proof(name: &str) -> Vec<u8> {
+	let vectors = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../keetanetwork-shielded/vectors/proofs");
+	let path = vectors.join(format!("{name}.bin"));
 	std::fs::read(&path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
 }
 
@@ -1728,14 +1729,14 @@ fn stark_verifier_accepts_pool_sized_proofs_within_the_limits() {
 	let verifier = world.deploy("keeta-stark-verifier");
 	let code = elf("keeta-stark-verifier").len();
 	assert!(code <= 512 * 1024, "{code} bytes of code");
-	for seed in [1, 2] {
-		let data = stark_proof(seed);
+	for name in ["transfer", "withdraw"] {
+		let data = stark_proof(name);
 		assert!(data.len() <= 64 * 1024, "{} bytes of data", data.len());
 		let outcome = verify_stark(&mut world, &verifier, data.clone()).expect("the proof verifies");
 		assert!(outcome.gas_used < MAX_CALL_GAS);
 		assert!(outcome.data.is_none() && outcome.effects.is_empty() && outcome.writes.is_empty());
 		println!(
-			"stark verifier: seed {seed}, proof {} bytes, call data {} bytes, gas {}, code {code} bytes",
+			"stark verifier: {name} proof {} bytes, call data {} bytes, gas {}, code {code} bytes",
 			data.len() - 256,
 			data.len(),
 			outcome.gas_used
@@ -1747,14 +1748,14 @@ fn stark_verifier_accepts_pool_sized_proofs_within_the_limits() {
 fn stark_verifier_refuses_altered_proofs() {
 	let mut world = World::new();
 	let verifier = world.deploy("keeta-stark-verifier");
-	let data = stark_proof(1);
+	let data = stark_proof("transfer");
 	let mut refused = |data: Vec<u8>| contract_error(verify_stark(&mut world, &verifier, data));
 
 	// Another public input, or another proof for these public values.
 	let mut changed = data.clone();
 	changed[0] ^= 1;
 	assert_eq!(refused(changed), "verifier: proof rejected");
-	let mut other = stark_proof(2);
+	let mut other = stark_proof("withdraw");
 	other[..256].copy_from_slice(&data[..256]);
 	assert_eq!(refused(other), "verifier: proof rejected");
 
@@ -1776,3 +1777,9 @@ fn stark_verifier_refuses_altered_proofs() {
 		assert!(message.starts_with("verifier: ") || message.starts_with("panicked"), "{offset}: {message}");
 	}
 }
+
+// ---------------------------------------------------------------------------
+// The shielded pool
+// ---------------------------------------------------------------------------
+
+mod shielded_pool;
