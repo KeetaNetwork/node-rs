@@ -12,6 +12,7 @@ use keetanetwork_shielded_core::{Digest, abi, note, poseidon2};
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField32};
 use p3_koala_bear::KoalaBear;
 use p3_matrix::dense::RowMajorMatrix;
+use zeroize::Zeroize;
 
 pub use keetanetwork_shielded_verifier::{CONFIG_HASH, Config, VerifyError, check, config, verify_spend};
 
@@ -32,11 +33,30 @@ pub struct InputWitness {
 	pub path: [Digest; DEPTH],
 }
 
+impl Drop for InputWitness {
+	fn drop(&mut self) {
+		self.value.zeroize();
+		self.ask.zeroize();
+		self.nk.zeroize();
+		self.rseed.zeroize();
+		self.position.zeroize();
+		self.path.iter_mut().for_each(Zeroize::zeroize);
+	}
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputWitness {
 	pub value: u64,
 	pub owner_tag: Digest,
 	pub rseed: [u8; 32],
+}
+
+impl Drop for OutputWitness {
+	fn drop(&mut self) {
+		self.value.zeroize();
+		self.owner_tag.zeroize();
+		self.rseed.zeroize();
+	}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +67,15 @@ pub struct SpendWitness {
 	pub fee: u64,
 	pub d: [u8; 32],
 	pub root: Digest,
+}
+
+impl Drop for SpendWitness {
+	fn drop(&mut self) {
+		self.amount.zeroize();
+		self.fee.zeroize();
+		self.d.zeroize();
+		self.root.zeroize();
+	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +116,14 @@ pub(crate) struct InputNote {
 	pub(crate) rcm: Digest,
 	pub(crate) cm: Digest,
 	pub(crate) nf: Digest,
+}
+
+impl Drop for InputNote {
+	fn drop(&mut self) {
+		for digest in [&mut self.owner_tag, &mut self.rho, &mut self.rcm, &mut self.cm, &mut self.nf] {
+			digest.zeroize();
+		}
+	}
 }
 
 pub(crate) fn input_note(w: &InputWitness) -> InputNote {
@@ -170,9 +207,17 @@ pub(crate) fn public_values_of(w: &SpendWitness, notes: &[InputNote; 2]) -> [u32
 	)
 }
 
-/// The execution trace, row by row.
+/// The execution trace, row by row. It holds ask and nk, so it is zeroed when dropped; once handed to Plonky3 as a
+/// matrix, the WASM build's allocator zeroes it and the buffers derived from it as they are freed.
 pub(crate) struct Trace {
 	cells: Vec<Val>,
+}
+
+impl Drop for Trace {
+	fn drop(&mut self) {
+		self.cells.fill(Val::ZERO);
+		core::hint::black_box(&self.cells);
+	}
 }
 
 impl Trace {
@@ -201,8 +246,8 @@ impl Trace {
 		core::array::from_fn(|k| self.get(row, col::OUT + k).as_canonical_u32())
 	}
 
-	pub(crate) fn matrix(self) -> RowMajorMatrix<Val> {
-		RowMajorMatrix::new(self.cells, WIDTH)
+	pub(crate) fn matrix(mut self) -> RowMajorMatrix<Val> {
+		RowMajorMatrix::new(core::mem::take(&mut self.cells), WIDTH)
 	}
 }
 

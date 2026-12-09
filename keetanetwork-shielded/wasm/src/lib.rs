@@ -13,6 +13,37 @@ use wasm_bindgen::prelude::*;
 
 type Res<T> = Result<T, JsError>;
 
+/// Zeroes every heap block as it is freed, so keys, witnesses, traces and the prover's buffers derived from them do not
+/// outlive their job in linear memory. Stack residue is left to the caller, which drops the whole instance after a job.
+#[cfg(target_arch = "wasm32")]
+mod zeroing {
+	use std::alloc::{GlobalAlloc, Layout, System};
+
+	struct ZeroOnFree;
+
+	// SAFETY: forwards to System and only writes zeros over a block it still owns before freeing it.
+	unsafe impl GlobalAlloc for ZeroOnFree {
+		unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+			unsafe { System.alloc(layout) }
+		}
+
+		unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+			unsafe { System.alloc_zeroed(layout) }
+		}
+
+		unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+			unsafe {
+				core::ptr::write_bytes(ptr, 0, layout.size());
+				core::hint::black_box(ptr);
+				System.dealloc(ptr, layout);
+			}
+		}
+	}
+
+	#[global_allocator]
+	static ALLOCATOR: ZeroOnFree = ZeroOnFree;
+}
+
 fn arr<const N: usize>(b: &[u8], what: &str) -> Res<[u8; N]> {
 	b.try_into()
 		.map_err(|_| JsError::new(&format!("{what}: expected {N} bytes, got {}", b.len())))
@@ -190,7 +221,7 @@ pub fn scan_batch(
 	pool_id: &[u8],
 	events: Array,
 ) -> Res<Array> {
-	let opener = Opener::new(&arr(dk_seed, "dkSeed")?);
+	let opener = Box::new(Opener::new(&arr(dk_seed, "dkSeed")?));
 	let tag = digest(owner_tag, "ownerTag")?;
 	let nk = digest(nk, "nk")?;
 	let info = hpke::info(network_id, &arr(pool_id, "poolId")?);

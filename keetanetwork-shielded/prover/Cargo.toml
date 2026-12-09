@@ -19,6 +19,7 @@ required-features = ["cli"]
 keetanetwork-shielded-air.workspace = true
 keetanetwork-shielded-verifier.workspace = true
 keetanetwork-shielded-core = { workspace = true, features = ["native"] }
+zeroize.workspace = true
 p3-air.workspace = true
 p3-field.workspace = true
 p3-koala-bear.workspace = true
