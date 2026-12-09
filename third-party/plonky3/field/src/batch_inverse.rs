@@ -27,7 +27,7 @@ use crate::{
 #[instrument(level = "debug", skip_all)]
 #[must_use]
 pub fn batch_multiplicative_inverse<F: Field>(x: &[F]) -> Vec<F> {
-    let mut result = F::zero_vec(x.len());
+    let mut result = F::zero_vec(x.len()); #[cfg(feature = "external-ops")] if crate::external::batch_inverse(x, &mut result) { return result; }
     batch_multiplicative_inverse_map(x, |&x| x, &mut result);
     result
 }

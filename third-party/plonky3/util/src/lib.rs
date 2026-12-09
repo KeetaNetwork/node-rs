@@ -1447,3 +1447,27 @@ mod tests {
         assert!(!relatively_prime_u64(u64::MAX, u64::MAX));
     }
 }
+
+/// Sorts `v` by `key`, stably: the order `sort_by_key` gives, and for a total order on the values themselves
+/// the order `sort_unstable` gives. An insertion sort, for short slices.
+#[cfg(feature = "small-sorts")]
+pub fn sort_small_by_key<T, K: Ord>(v: &mut [T], mut key: impl FnMut(&T) -> K) {
+    for i in 1..v.len() {
+        let mut j = i;
+        while j > 0 && key(&v[j - 1]) > key(&v[j]) {
+            v.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
+
+/// The items of `iter` in the order `Itertools::sorted_by_key` gives (a stable sort by `key`).
+#[cfg(feature = "small-sorts")]
+pub fn sorted_small_by_key<I: Iterator, K: Ord>(
+    iter: I,
+    key: impl FnMut(&I::Item) -> K,
+) -> alloc::vec::IntoIter<I::Item> {
+    let mut items: Vec<I::Item> = iter.collect();
+    sort_small_by_key(&mut items, key);
+    items.into_iter()
+}

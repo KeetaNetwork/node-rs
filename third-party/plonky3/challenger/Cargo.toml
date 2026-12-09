@@ -13,6 +13,9 @@ categories.workspace = true
 parallel = ["p3-maybe-rayon/parallel"]
 # Shared transcript-seed checks, pulled in as a dev-dependency by consumers.
 test-utils = []
+# Lets the embedder supply the Keccak-256 fingerprints it already knows
+# (`p3_fs_known_pattern_hash`, `p3_fs_known_basis`) instead of computing them.
+known-digests = []
 
 [dependencies]
 p3-field.workspace = true

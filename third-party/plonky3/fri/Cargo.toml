@@ -13,6 +13,11 @@ categories.workspace = true
 parallel = ["p3-maybe-rayon/parallel"]
 # Lets the embedder compute the DEEP linear combinations (`p3_fri_external_lc`).
 external-lc = []
+# The DEEP sums at the opening points and the final polynomial through the embedder's field
+# arithmetic (`p3-field/external-ops`).
+external-ops = ["p3-field/external-ops"]
+# Short insertion sorts on the verifier's path (`p3-util/small-sorts`).
+small-sorts = ["p3-util/small-sorts"]
 
 [dependencies]
 p3-challenger.workspace = true

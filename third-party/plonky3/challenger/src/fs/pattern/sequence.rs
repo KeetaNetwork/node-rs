@@ -113,7 +113,7 @@ impl InteractionPattern {
     #[must_use]
     pub fn pattern_hash(&self) -> [u8; 32] {
         // Render into one contiguous buffer in alternate mode.
-        //
+        #[cfg(feature = "known-digests")] if let Some(digest) = unsafe { p3_fs_known_pattern_hash(self) } { return digest; } // SAFETY: plain values.
         // The rendering is deterministic and self-delimiting.
         let mut rendered = String::new();
         // Writing into a String can only fail on allocation, which would
@@ -497,4 +497,84 @@ mod tests {
         .unwrap();
         assert_ne!(bb.pattern_hash(), kb.pattern_hash());
     }
+}
+
+#[cfg(feature = "known-digests")]
+impl InteractionPattern {
+    /// The fingerprint computed as [`Self::pattern_hash`] does without the embedder's help.
+    #[must_use]
+    pub fn rendered_hash(&self) -> [u8; 32] {
+        let mut rendered = String::new();
+        write!(&mut rendered, "{self:#}").expect("writing into a String never fails");
+        Keccak256Hash.hash_iter(rendered.bytes())
+    }
+
+    /// An injective encoding of every field the fingerprint's rendering shows, much cheaper to build than
+    /// the rendering: two patterns with the same encoding have the same fingerprint.
+    #[must_use]
+    pub fn compact_encoding(&self) -> Vec<u8> {
+        use crate::fs::pattern::step::{Length, TypeTag};
+        fn word(out: &mut Vec<u8>, value: u64) {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut out = Vec::with_capacity(96 * self.interactions.len());
+        for step in &self.interactions {
+            out.push(step.hierarchy() as u8);
+            out.push(step.kind() as u8);
+            word(&mut out, step.label().len() as u64);
+            out.extend_from_slice(step.label().as_bytes());
+            match step.length() {
+                Length::None => out.push(0),
+                Length::Scalar => out.push(1),
+                Length::Fixed(n) => {
+                    out.push(2);
+                    word(&mut out, n as u64);
+                }
+                Length::Bounded(n) => {
+                    out.push(3);
+                    word(&mut out, n as u64);
+                }
+            }
+            match step.type_tag() {
+                TypeTag::Marker => out.push(0),
+                TypeTag::Bytes => out.push(1),
+                TypeTag::Algebra { modulus, degree, basis } => {
+                    out.push(2);
+                    word(&mut out, modulus);
+                    word(&mut out, degree as u64);
+                    out.extend_from_slice(&basis);
+                }
+                TypeTag::BinaryTower { bits, degree, basis } => {
+                    out.push(3);
+                    word(&mut out, bits as u64);
+                    word(&mut out, degree as u64);
+                    out.extend_from_slice(&basis);
+                }
+                TypeTag::BinaryPolynomial { bits, modulus, degree, basis } => {
+                    out.push(4);
+                    word(&mut out, bits as u64);
+                    out.extend_from_slice(&modulus.to_le_bytes());
+                    word(&mut out, degree as u64);
+                    out.extend_from_slice(&basis);
+                }
+                TypeTag::Opaque => out.push(5),
+                TypeTag::Bits { width } => {
+                    out.push(6);
+                    word(&mut out, width as u64);
+                }
+                TypeTag::UniformBits { width } => {
+                    out.push(7);
+                    word(&mut out, width as u64);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(feature = "known-digests")]
+unsafe extern "Rust" {
+    /// Returns `pattern`'s fingerprint when the embedder holds it, or `None` to have it computed. The
+    /// embedder identifies the pattern by its [`InteractionPattern::compact_encoding`].
+    fn p3_fs_known_pattern_hash(pattern: &InteractionPattern) -> Option<[u8; 32]>;
 }

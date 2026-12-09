@@ -622,7 +622,7 @@ where
             })
         })
         .collect();
-    input_log_heights.sort_unstable_by(|a, b| b.cmp(a));
+    #[cfg(not(feature = "small-sorts"))] input_log_heights.sort_unstable_by(|a, b| b.cmp(a)); #[cfg(feature = "small-sorts")] p3_util::sort_small_by_key(&mut input_log_heights, |&h| core::cmp::Reverse(h));
     input_log_heights.dedup();
 
     // The tallest input is where folding starts.
@@ -834,7 +834,7 @@ where
         // matches the evaluation of the final polynomial sent by the prover.
 
         // Evaluate the final polynomial at x.
-        let eval: Challenge = proof.final_poly.iter().copied().horner(x);
+        #[cfg(not(feature = "external-ops"))] let eval: Challenge = proof.final_poly.iter().copied().horner(x); #[cfg(feature = "external-ops")] let eval: Challenge = final_poly_at(&proof.final_poly, x);
 
         if eval != folded_eval {
             return Err(FriError::FinalPolyMismatch);
@@ -1365,10 +1365,10 @@ where
             let offset = ladder_offsets.entry(log_height).or_insert(0);
             let start = *offset;
             *offset += ps_at_z.len();
-            let sum_at_z = dot_product(
+            #[cfg(not(feature = "external-ops"))] let sum_at_z = dot_product(
                 alpha_powers[start..*offset].iter().copied(),
                 ps_at_z.iter().copied(),
-            );
+            ); #[cfg(feature = "external-ops")] let sum_at_z = dot_at_z::<Val, Challenge>(&alpha_powers[start..*offset], ps_at_z);
             (start, sum_at_z)
         })
         .collect();
@@ -1511,6 +1511,21 @@ unsafe extern "Rust" {
         n: usize,
         out: *mut u8,
     ) -> bool;
+}
+
+/// `sum_i coeffs[i] * values[i]`, by the embedder when it computes it (`p3_field::external`).
+#[cfg(feature = "external-ops")]
+fn dot_at_z<Val: Field, Challenge: ExtensionField<Val>>(coeffs: &[Challenge], values: &[Challenge]) -> Challenge {
+    p3_field::external::dot::<Val, Challenge>(coeffs, values)
+        .unwrap_or_else(|| dot_product(coeffs.iter().copied(), values.iter().copied()))
+}
+
+/// The final polynomial at `x`: its coefficients against the powers of `x`, by the embedder when it
+/// computes the dot product (`p3_field::external`).
+#[cfg(feature = "external-ops")]
+fn final_poly_at<Val: Field, Challenge: ExtensionField<Val>>(coeffs: &[Challenge], x: Val) -> Challenge {
+    let powers = x.powers().collect_n(coeffs.len());
+    p3_field::external::dot_base(coeffs, &powers).unwrap_or_else(|| coeffs.iter().copied().horner(x))
 }
 
 #[cfg(test)]

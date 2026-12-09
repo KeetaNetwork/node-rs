@@ -1496,7 +1496,7 @@ impl<F: Field> Powers<F> {
     #[inline]
     #[must_use]
     pub fn collect_n(self, n: usize) -> Vec<F> {
-        self.take(n).collect()
+        #[cfg(feature = "external-ops")] if let Some(powers) = crate::external::powers(&self, n) { return powers; } self.take(n).collect()
     }
 }
 

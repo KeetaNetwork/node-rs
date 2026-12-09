@@ -33,3 +33,6 @@ pub use paste;
 pub use sqrt::{tonelli_shanks, tonelli_shanks_two_adic};
 pub use subfield::HasSubfield;
 pub use vectorized::*;
+
+#[cfg(feature = "external-ops")]
+pub mod external;

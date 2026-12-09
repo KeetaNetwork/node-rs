@@ -11,6 +11,8 @@ categories.workspace = true
 
 [features]
 parallel = ["p3-maybe-rayon/parallel"]
+# Insertion sorts for the verifier's short lists, much smaller code than the standard library's sorts.
+small-sorts = []
 
 [dependencies]
 p3-maybe-rayon.workspace = true

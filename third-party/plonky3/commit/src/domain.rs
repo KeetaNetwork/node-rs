@@ -412,7 +412,7 @@ impl<Val: TwoAdicField> PolynomialSpace for TwoAdicMultiplicativeCoset<Val> {
         point: Ext,
     ) -> Vec<Ext> {
         debug_assert_eq!(periodic_columns.height(), self.size());
-
+        #[cfg(feature = "external-ops")] if let Some(values) = external_periodic(self, periodic_columns.as_slice(), point) { return values; }
         let periodic_columns = periodic_columns.as_slice();
 
         let mut cols_by_period: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -523,4 +523,48 @@ mod tests {
             Vec::<F>::new()
         );
     }
+}
+
+/// The periodic columns at `point` by the barycentric formula on each period's coset, with its batch
+/// inversion and dot products done by the embedder (`p3_field::external`):
+///
+/// ```text
+///     f(z) = (z^N - g^N) / (N * g^N) * sum_i f(x_i) * x_i / (z - x_i),    x_i = g * h^i
+/// ```
+///
+/// the same polynomial evaluation as `interpolate_coset`. `None` (computed the usual way) when the
+/// embedder declines, or the point is zero or on a coset.
+#[cfg(feature = "external-ops")]
+fn external_periodic<Val: TwoAdicField, Ext: ExtensionField<Val>>(
+    domain: &TwoAdicMultiplicativeCoset<Val>,
+    columns: &[Vec<Val>],
+    point: Ext,
+) -> Option<Vec<Ext>> {
+    let mut result = Ext::zero_vec(columns.len());
+    let mut done = alloc::vec![false; columns.len()];
+    for first in 0..columns.len() {
+        if done[first] {
+            continue;
+        }
+        let period = columns[first].len();
+        let log_period = log2_strict_usize(period);
+        let folds = domain.log_size() - log_period;
+        let shift = domain.shift().exp_power_of_2(folds);
+        let z = point.exp_power_of_2(folds);
+        let xs: Vec<Val> = TwoAdicMultiplicativeCoset::new(shift, log_period)?.iter().collect();
+        let diffs: Vec<Ext> = xs.iter().map(|&x| z - x).collect();
+        if z.is_zero() || diffs.iter().any(Field::is_zero) {
+            return None;
+        }
+        let weights = p3_field::external::mul_base(&batch_multiplicative_inverse(&diffs), &xs)?;
+        let shift_pow = shift.exp_power_of_2(log_period);
+        let factor = (z.exp_power_of_2(log_period) - shift_pow) * shift_pow.mul_2exp_u64(log_period as u64).inverse();
+        for (i, column) in columns.iter().enumerate().skip(first) {
+            if !done[i] && column.len() == period {
+                result[i] = p3_field::external::dot_base(&weights, column)? * factor;
+                done[i] = true;
+            }
+        }
+    }
+    Some(result)
 }

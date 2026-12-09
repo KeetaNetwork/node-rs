@@ -226,7 +226,7 @@ impl Interaction {
             hierarchy,
             kind,
             label,
-            type_tag: F::algebra_tag(A::DIMENSION, Keccak256Hash.hash_iter(A::algebra_id())),
+            #[cfg(not(feature = "known-digests"))] type_tag: F::algebra_tag(A::DIMENSION, Keccak256Hash.hash_iter(A::algebra_id())), #[cfg(feature = "known-digests")] type_tag: F::algebra_tag(A::DIMENSION, basis_digest(A::algebra_id())),
             type_name: type_name::<A>(),
             length,
         }
@@ -770,4 +770,20 @@ mod tests {
         assert!(!begin_a.closes(&begin_b));
         assert!(!end_a.closes(&end_b));
     }
+}
+
+/// Keccak-256 of an algebra identity: the embedder's copy when it holds one, else computed.
+#[cfg(feature = "known-digests")]
+fn basis_digest(id: alloc::vec::Vec<u8>) -> [u8; 32] {
+    // SAFETY: the embedder's function takes and returns plain values.
+    if let Some(digest) = unsafe { p3_fs_known_basis(&id) } {
+        return digest;
+    }
+    Keccak256Hash.hash_iter(id)
+}
+
+#[cfg(feature = "known-digests")]
+unsafe extern "Rust" {
+    /// Returns Keccak-256 of `id` when the embedder holds it, or `None` to have it computed.
+    fn p3_fs_known_basis(id: &[u8]) -> Option<[u8; 32]>;
 }

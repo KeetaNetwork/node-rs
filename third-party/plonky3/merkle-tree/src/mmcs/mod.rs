@@ -290,11 +290,11 @@ impl<P, PW, H, C, const N: usize, const DIGEST_ELEMS: usize>
 
         // Phase 1: order matrices tallest-first so the walk can peek ahead
         // and consume each one at its injection layer.
-        let mut heights_tallest_first = dimensions
+        #[cfg(not(feature = "small-sorts"))] let mut heights_tallest_first = dimensions
             .iter()
             .enumerate()
             .sorted_by_key(|(_, dims)| Reverse(dims.height))
-            .peekable();
+            .peekable(); #[cfg(feature = "small-sorts")] let mut heights_tallest_first = p3_util::sorted_small_by_key(dimensions.iter().enumerate(), |(_, dims)| Reverse(dims.height)).peekable();
 
         // Phase 2: walk from leaves toward the root.
         //
@@ -554,7 +554,7 @@ impl<P, PW, H, C, const N: usize, const DIGEST_ELEMS: usize>
         //
         //   sorted_unique : ascending distinct leaves (the frontier's leaf layer)
         let mut sorted_unique: Vec<usize> = indices.to_vec();
-        sorted_unique.sort_unstable();
+        #[cfg(not(feature = "small-sorts"))] sorted_unique.sort_unstable(); #[cfg(feature = "small-sorts")] p3_util::sort_small_by_key(&mut sorted_unique, |&i| i);
         sorted_unique.dedup();
         let n_unique = sorted_unique.len();
 
@@ -621,11 +621,11 @@ impl<P, PW, H, C, const N: usize, const DIGEST_ELEMS: usize>
         // walk consumes matrices at the same layer boundaries as the per-path
         // verifier does — this mirrors `verify_batch` line-for-line so the
         // algebraic checks stay identical.
-        let mut heights_tallest_first = dimensions
+        #[cfg(not(feature = "small-sorts"))] let mut heights_tallest_first = dimensions
             .iter()
             .enumerate()
             .sorted_by_key(|(_, dims)| Reverse(dims.height))
-            .peekable();
+            .peekable(); #[cfg(feature = "small-sorts")] let mut heights_tallest_first = p3_util::sorted_small_by_key(dimensions.iter().enumerate(), |(_, dims)| Reverse(dims.height)).peekable();
 
         // Leaf layer width before the walk starts, padded to a full N-ary group.
         let mut curr_height_padded = padded_len(max_height, N);

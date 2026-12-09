@@ -13,6 +13,8 @@ categories.workspace = true
 default = []
 parallel = ["p3-maybe-rayon/parallel"]
 test-utils = ["p3-challenger"]
+# Periodic columns at a point through the embedder's field arithmetic (`p3-field/external-ops`).
+external-ops = ["p3-field/external-ops"]
 
 [dependencies]
 p3-dft.workspace = true

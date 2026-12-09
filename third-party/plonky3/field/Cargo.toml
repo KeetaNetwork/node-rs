@@ -11,6 +11,9 @@ categories.workspace = true
 
 [features]
 parallel = ["p3-maybe-rayon/parallel"]
+# Lets the embedder compute dot products, products and batch inversions of these field types
+# (`p3_field_external_op`), for an on-chain verifier whose host computes them natively.
+external-ops = []
 
 [dependencies]
 p3-maybe-rayon.workspace = true

@@ -11,6 +11,8 @@ categories.workspace = true
 
 [features]
 parallel = ["p3-maybe-rayon/parallel"]
+# Short insertion sorts on the verifier's path (`p3-util/small-sorts`).
+small-sorts = ["p3-util/small-sorts"]
 
 [dependencies]
 p3-commit.workspace = true
