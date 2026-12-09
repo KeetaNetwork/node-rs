@@ -9,9 +9,11 @@ all: test lint check-no-curves wasm wasm-test
 
 test:
 	cargo test --workspace
+	cargo test -p keetanetwork-shielded-verifier --features contract --release
 
 lint:
 	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy -p keetanetwork-shielded-verifier --all-targets --features contract -- -D warnings
 	cargo clippy -p keetanetwork-shielded-wasm --target wasm32-unknown-unknown -- -D warnings
 
 check-no-curves:

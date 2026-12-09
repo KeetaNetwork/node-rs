@@ -8,9 +8,21 @@ repository.workspace = true
 
 [features]
 default = []
-# For the verifier contract: trust the AIR's degree instead of a symbolic pass (smaller code), and define
-# `p3_fri_external_lc` so the DEEP combinations run through `keeta_koalabear` on sBPF.
-contract = ["p3-uni-stark/skip-symbolic", "p3-fri/external-lc"]
+# For the verifier contract: trust the AIR's degree instead of a symbolic pass (smaller code), define
+# `p3_fri_external_lc` and `p3_field_external_op` so the DEEP combinations, the periodic columns, batch
+# inversions and the final polynomial run through `keeta_koalabear` on sBPF, and supply the transcript
+# fingerprints of this configuration instead of computing them; and sort the verifier's short lists by
+# insertion (the same orders, far less code).
+contract = [
+	"p3-uni-stark/skip-symbolic",
+	"p3-fri/external-lc",
+	"p3-fri/external-ops",
+	"p3-commit/external-ops",
+	"p3-field/external-ops",
+	"p3-fri/small-sorts",
+	"p3-merkle-tree/small-sorts",
+	"p3-challenger/known-digests",
+]
 
 [dependencies]
 keetanetwork-shielded-air.workspace = true
@@ -36,3 +48,6 @@ keetanetwork-contract-std = { path = "../../keetanetwork-contract-std" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+[dev-dependencies]
+p3-keccak.workspace = true

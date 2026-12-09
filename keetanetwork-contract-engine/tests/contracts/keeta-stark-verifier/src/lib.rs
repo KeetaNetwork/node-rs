@@ -18,17 +18,20 @@ fn process(ctx: &mut Context) -> ContractResult {
 
 /// A freeing allocator inside the engine's 256 KiB heap: the SDK's bump
 /// allocator never frees, and verification allocates more than the heap
-/// holds over its run. Segregated free lists, four size classes per power
-/// of two (16 B to 256 KiB), a bump pointer for fresh blocks; freeing or
-/// growing the topmost block moves the bump pointer. Its state lives in the
-/// heap's first words (contracts have no writable statics).
+/// holds over its run. Segregated free lists, one size class per 16 B up to
+/// 512 B (most blocks, found without a leading-zero count, which sBPF lacks)
+/// and four per power of two above, to 256 KiB; a bump pointer for fresh
+/// blocks; freeing or growing the topmost block moves the bump pointer. Its
+/// state lives in the heap's first words (contracts have no writable statics).
 #[cfg(target_os = "solana")]
 mod heap {
 	use core::alloc::{GlobalAlloc, Layout};
 
 	const START: usize = keetanetwork_contract_std::abi::HEAP_START as usize;
 	const END: usize = START + keetanetwork_contract_std::abi::HEAP_SIZE;
-	const CLASSES: usize = 52;
+	/// Classes of 16 B steps, up to this size.
+	const SMALL: usize = 512;
+	const CLASSES: usize = SMALL / 16 + 4 * 9;
 	/// Word 0: the bump pointer; words 1 and on: the free lists' heads.
 	const HEADER: usize = 8 * (1 + CLASSES);
 
@@ -36,16 +39,19 @@ mod heap {
 		(START + 8 * i) as *mut usize
 	}
 
+	/// The class and the block size for `size` bytes (at most `isize::MAX`, as
+	/// any `Layout` is): above `SMALL`, `size` lies in `(2^log, 2^(log+1)]`
+	/// and rounds up to a quarter step of `2^log`, five to eight of them.
+	#[inline(always)]
 	fn class(size: usize) -> (usize, usize) {
-		let size = size.max(16);
-		if size <= 64 {
-			let rounded = (size + 15) & !15;
+		if size <= SMALL {
+			let rounded = (size.max(1) + 15) & !15;
 			(rounded / 16 - 1, rounded)
 		} else {
 			let log = (usize::BITS - 1 - (size - 1).leading_zeros()) as usize;
 			let step = 1usize << (log - 2);
 			let rounded = (size + step - 1) & !(step - 1);
-			(4 + (log - 6) * 4 + (rounded / step - 5), rounded)
+			(SMALL / 16 + (log - 9) * 4 + (rounded / step - 5), rounded)
 		}
 	}
 

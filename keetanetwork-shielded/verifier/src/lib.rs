@@ -19,7 +19,7 @@ use p3_koala_bear::KoalaBear;
 #[cfg(not(target_os = "solana"))]
 use p3_symmetric::SerializingHasher;
 use p3_symmetric::{CompressionFunctionFromHasher, CryptographicHasher};
-use p3_uni_stark::{Proof, StarkConfig};
+#[cfg(not(feature = "contract"))] use p3_uni_stark::Proof; use p3_uni_stark::StarkConfig;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
@@ -139,10 +139,10 @@ pub fn verify_spend(pv: &[u32; PUBLIC_VALUES], proof: &[u8]) -> Result<(), Verif
 		return Err(VerifyError::BadPublicValues);
 	}
 	let public: Vec<Val> = pv.iter().map(|&x| Val::from_u32(x)).collect();
-	let proof: Proof<Config> = match postcard::take_from_bytes(proof) {
+	#[cfg(not(feature = "contract"))] let proof: Proof<Config> = match postcard::take_from_bytes(proof) {
 		Ok((proof, [])) => proof,
 		_ => return Err(VerifyError::BadProofEncoding),
-	};
+	}; #[cfg(feature = "contract")] let proof = decode::proof(proof)?;
 	if proof.degree_bits != DEGREE_BITS {
 		return Err(VerifyError::WrongTraceSize);
 	}
@@ -260,3 +260,12 @@ pub unsafe fn p3_fri_external_lc(
 		false
 	}
 }
+
+#[cfg(feature = "contract")]
+mod known;
+
+#[cfg(feature = "contract")]
+mod ops;
+
+#[cfg(feature = "contract")]
+mod decode;
