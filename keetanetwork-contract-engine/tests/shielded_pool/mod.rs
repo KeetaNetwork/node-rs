@@ -815,3 +815,5 @@ fn shielded_pool_contracts_fit_and_never_call_keeta_verify() {
 		println!("shielded pool: {name} ELF {} bytes", code.len());
 	}
 }
+
+mod differential;
