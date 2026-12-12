@@ -253,6 +253,8 @@ impl UserClient {
 	/// - [`ClientError::SignerRequired`] -- neither an operating account nor a
 	///   signer is bound.
 	/// - [`ClientError::Node`] -- recovery failed at the node.
+	/// - [`ClientError::RecoverPublishFailed`] -- `publish` is set and every
+	///   representative deferred the republished staple.
 	pub async fn recover(&self, publish: bool) -> Result<Option<VoteStaple>, ClientError> {
 		let account = self.account_or(None)?;
 		let mut options = TransmitOptions::default();
@@ -404,6 +406,8 @@ impl UserClient {
 	/// - [`ClientError::SignerRequired`] -- no signer is bound.
 	/// - [`ClientError::FeeRequired`] -- a required fee cannot be paid.
 	/// - [`ClientError::Node`] -- the node rejected the staple.
+	/// - [`ClientError::RecoverPublishFailed`] -- a successor conflict triggered
+	///   recovery, and its republish was deferred by every representative.
 	pub async fn send(&self, to: &AccountRef, token: &AccountRef, amount: Amount) -> Result<bool, ClientError> {
 		self.build_and_publish(move |builder| {
 			builder.send(to, token, amount.clone());
@@ -419,6 +423,8 @@ impl UserClient {
 	/// - [`ClientError::SignerRequired`] -- no signer is bound.
 	/// - [`ClientError::FeeRequired`] -- a required fee cannot be paid.
 	/// - [`ClientError::Node`] -- the node rejected the staple.
+	/// - [`ClientError::RecoverPublishFailed`] -- a successor conflict triggered
+	///   recovery, and its republish was deferred by every representative.
 	pub async fn send_external(
 		&self,
 		to: &AccountRef,
@@ -439,6 +445,8 @@ impl UserClient {
 	///
 	/// - [`ClientError::SignerRequired`] -- no signer is bound.
 	/// - [`ClientError::Node`] -- the node rejected the block.
+	/// - [`ClientError::RecoverPublishFailed`] -- a successor conflict triggered
+	///   recovery, and its republish was deferred by every representative.
 	pub async fn set_rep(&self, rep: &AccountRef) -> Result<bool, ClientError> {
 		let rep = Arc::clone(rep);
 		self.build_and_publish(move |builder| {
@@ -453,6 +461,8 @@ impl UserClient {
 	///
 	/// - [`ClientError::SignerRequired`] -- no signer is bound.
 	/// - [`ClientError::Node`] -- the node rejected the block.
+	/// - [`ClientError::RecoverPublishFailed`] -- a successor conflict triggered
+	///   recovery, and its republish was deferred by every representative.
 	pub async fn set_info(&self, info: SetInfo) -> Result<bool, ClientError> {
 		self.build_and_publish(move |builder| {
 			builder.set_info(info.clone());
@@ -466,6 +476,8 @@ impl UserClient {
 	///
 	/// - [`ClientError::SignerRequired`] -- no signer is bound.
 	/// - [`ClientError::Node`] -- the node rejected the block.
+	/// - [`ClientError::RecoverPublishFailed`] -- a successor conflict triggered
+	///   recovery, and its republish was deferred by every representative.
 	pub async fn update_permissions(&self, permissions: ModifyPermissions) -> Result<bool, ClientError> {
 		self.build_and_publish(move |builder| {
 			builder.modify_permissions(permissions.clone());
@@ -479,6 +491,8 @@ impl UserClient {
 	///
 	/// - [`ClientError::SignerRequired`] -- no signer is bound.
 	/// - [`ClientError::Node`] -- the node rejected the block.
+	/// - [`ClientError::RecoverPublishFailed`] -- a successor conflict triggered
+	///   recovery, and its republish was deferred by every representative.
 	pub async fn modify_certificate(&self, certificate: ManageCertificate) -> Result<bool, ClientError> {
 		self.build_and_publish(move |builder| {
 			builder.manage_certificate(certificate.clone());
@@ -493,6 +507,8 @@ impl UserClient {
 	///
 	/// - [`ClientError::SignerRequired`] -- no signer is bound.
 	/// - [`ClientError::Node`] -- the node rejected the block.
+	/// - [`ClientError::RecoverPublishFailed`] -- a successor conflict triggered
+	///   recovery, and its republish was deferred by every representative.
 	pub async fn modify_token_supply_and_balance(
 		&self,
 		token: &AccountRef,

@@ -157,6 +157,10 @@ pub enum ClientError {
 	#[snafu(display("account recovery failed"))]
 	RecoverFailed,
 
+	/// Recovery rebuilt the staple, but no representative published it.
+	#[snafu(display("recovered staple was not published"))]
+	RecoverPublishFailed,
+
 	/// A [`PendingAccount`](crate::PendingAccount) was resolved before the
 	/// builder that creates the identifier was built.
 	#[snafu(display("identifier is unresolved until its builder is built"))]
@@ -229,6 +233,7 @@ impl ClientError {
 			Self::QuorumNotReached => "QUORUM_NOT_REACHED",
 			Self::SyncPublishFailed => "SYNC_PUBLISH_FAILED",
 			Self::RecoverFailed => "RECOVER_FAILED",
+			Self::RecoverPublishFailed => "RECOVER_PUBLISH_FAILED",
 			Self::UnresolvedIdentifier => "UNRESOLVED_IDENTIFIER",
 			Self::SignerRequired => "SIGNER_REQUIRED",
 			Self::SwapMultiBlock => "SWAP_MULTI_BLOCK",

@@ -560,13 +560,23 @@ impl KeetaClient {
 
 	/// Publish an assembled vote staple to the node.
 	///
-	/// Returns `true` once any representative accepts the staple.
+	/// Returns `true` once any representative publishes the staple: its
+	/// response carries `publish: true`, or it rejects the staple with
+	/// `LEDGER_BLOCK_ALREADY_EXISTS` (the staple is already on its ledger).
+	/// Returns `false` when every representative deferred the staple
+	/// (`publish: false`: it lacks the staple's previous block and queues the
+	/// staple until that block arrives). Re-sending a deferred staple is safe.
 	///
 	/// # Errors
 	///
+	/// When no representative published the staple and at least one failed,
+	/// the error of the first failing representative, in the order the
+	/// representatives are listed, is returned, even if another deferred:
+	///
 	/// - [`ClientError::NoRepresentatives`] -- no representative is configured to publish to
-	/// - [`ClientError::Transport`] -- every publish attempt failed at the transport layer
-	/// - [`ClientError::Node`] -- every representative rejected the staple
+	/// - [`ClientError::Transport`] -- a publish attempt failed at the transport layer
+	/// - [`ClientError::MissingPublish`] -- a response omitted the `publish` flag
+	/// - [`ClientError::Node`] -- a representative rejected the staple
 	pub async fn transmit_staple(&self, staple: &VoteStaple) -> Result<bool, ClientError> {
 		self.ensure_refresh();
 
@@ -576,38 +586,44 @@ impl KeetaClient {
 		}
 
 		let mut requests = FuturesUnordered::new();
-		for pick in picks {
+		for (index, pick) in picks.into_iter().enumerate() {
 			let key = pick.key;
 			let transport = pick.transport;
 
-			requests.push(async move { (key, transport.publish_staple(staple).await) });
+			requests.push(async move { (index, key, transport.publish_staple(staple).await) });
 		}
 
-		let mut accepted = false;
-		let mut last_error: Option<ClientError> = None;
-		while let Some((key, result)) = requests.next().await {
+		let mut published = false;
+		// The error from the earliest-listed failing representative, so the
+		// reported error does not depend on which response arrives last.
+		let mut first_error: Option<(usize, ClientError)> = None;
+		while let Some((index, key, result)) = requests.next().await {
 			match result {
-				// A fulfilled publish response counts as success regardless of
-				// the returned `publish` flag: the node accepted the staple, and
-				// the flag only reports whether this node also voted on it.
-				Ok(_) => {
+				// `publish: false` means the representative deferred the
+				// staple (it lacks the previous block), not that it added it.
+				Ok(publish) => {
 					self.boost(&key);
-					accepted = true;
+					published |= publish;
 				}
 				Err(error) => {
 					self.decay(&key);
-					last_error = Some(error);
+					if is_ledger_code(&error, "LEDGER_BLOCK_ALREADY_EXISTS") {
+						published = true;
+					} else if first_error.as_ref().is_none_or(|(first, _)| index < *first) {
+						first_error = Some((index, error));
+					}
 				}
 			}
 		}
 
-		if !accepted {
-			if let Some(error) = last_error {
-				return Err(error);
-			}
+		if published {
+			return Ok(true);
 		}
 
-		Ok(accepted)
+		match first_error {
+			Some((_, error)) => Err(error),
+			None => Ok(false),
+		}
 	}
 
 	/// Request a (temporary) vote for `blocks` from a representative.
@@ -933,6 +949,8 @@ impl KeetaClient {
 	///
 	/// - [`ClientError::NoRepresentatives`] -- no representative is configured to query
 	/// - [`ClientError::RecoverFailed`] -- the pending votes or blocks could not be reassembled
+	/// - [`ClientError::RecoverPublishFailed`] -- `publish` is set and every representative deferred
+	///   the recovered staple
 	/// - [`ClientError::FeeRequired`] -- a fee is required but `options.generate_fee_block` is absent
 	/// - [`ClientError::Node`] -- a representative rejected a fetch or publish request
 	pub async fn recover_account(
@@ -977,8 +995,8 @@ impl KeetaClient {
 
 		let staple_at = staple_moment(&votes.perm_votes, moment);
 		let staple = VoteStaple::try_new(blocks, votes.perm_votes, config, staple_at).context(VoteSnafu)?;
-		if publish {
-			self.transmit_staple(&staple).await?;
+		if publish && !self.transmit_staple(&staple).await? {
+			return Err(ClientError::RecoverPublishFailed);
 		}
 
 		Ok(Some(staple))
@@ -2399,6 +2417,364 @@ mod tests {
 		let contacts = contacts_for(picks, &prior);
 		assert_eq!(contacts.len(), 1);
 		assert_eq!(contacts[0].key, rep_a.to_string());
+		Ok(())
+	}
+
+	/// A scripted `/node/publish` outcome for [`MockTransport`].
+	#[derive(Clone, Copy, Debug)]
+	enum PublishReply {
+		/// `publish: true`: the node added the staple.
+		Published,
+		/// `publish: false`: the node deferred the staple.
+		Deferred,
+		/// Rejected with the given ledger error code.
+		Rejected(&'static str),
+	}
+
+	/// A representative that answers publishes, pending-block, vote, and
+	/// block lookups from a script, rejects vote requests with
+	/// `vote_rejection` when set, and reports every account as unopened.
+	/// Every other endpoint fails as if the node were unreachable.
+	#[derive(Debug, Default)]
+	struct MockTransport {
+		publish: Option<PublishReply>,
+		/// Scheduler yields before the publish reply, to reorder completions.
+		delay: u32,
+		block: Option<Block>,
+		votes: Option<Vec<Vote>>,
+		/// Ledger error code every vote request is rejected with.
+		vote_rejection: Option<&'static str>,
+	}
+
+	impl MockTransport {
+		fn publishing(reply: PublishReply, delay: u32) -> Self {
+			Self { publish: Some(reply), delay, ..Self::default() }
+		}
+	}
+
+	fn unscripted<T>() -> Result<T, ClientError> {
+		Err(ClientError::Timeout)
+	}
+
+	fn ledger_error(code: &str) -> ClientError {
+		use keetanetwork_error::{NodeErrorParts, NodeErrorType};
+
+		let parts = NodeErrorParts {
+			kind: NodeErrorType::Ledger,
+			code: code.to_owned(),
+			message: code.to_owned(),
+			..Default::default()
+		};
+		ClientError::Node { source: Box::new(KeetaNetError::from(parts)) }
+	}
+
+	#[async_trait::async_trait]
+	impl NodeTransport for MockTransport {
+		async fn node_version(&self) -> Result<String, ClientError> {
+			unscripted()
+		}
+		async fn balance(&self, _: &str, _: &str) -> Result<Amount, ClientError> {
+			unscripted()
+		}
+		async fn balances(&self, _: &str) -> Result<Vec<TokenBalance>, ClientError> {
+			unscripted()
+		}
+		async fn account_state(&self, _: &str) -> Result<AccountState, ClientError> {
+			unscripted()
+		}
+		async fn account_states(&self, _: &[String]) -> Result<Vec<AccountState>, ClientError> {
+			unscripted()
+		}
+		async fn head_block(&self, _: &str) -> Result<Option<Block>, ClientError> {
+			Ok(None)
+		}
+		async fn account_head_info(&self, _: &str) -> Result<Option<(Block, Amount)>, ClientError> {
+			unscripted()
+		}
+		async fn pending_block(&self, _: &str) -> Result<Option<Block>, ClientError> {
+			Ok(self.block.clone())
+		}
+		async fn block(&self, _: BlockHash, _: Option<LedgerSide>) -> Result<Option<Block>, ClientError> {
+			Ok(self.block.clone())
+		}
+		async fn successor_block(&self, _: BlockHash) -> Result<Option<Block>, ClientError> {
+			unscripted()
+		}
+		async fn block_by_idempotent(
+			&self,
+			_: &str,
+			_: &str,
+			_: Option<LedgerSide>,
+		) -> Result<Option<Block>, ClientError> {
+			unscripted()
+		}
+		async fn block_votes(&self, _: BlockHash, _: LedgerSide) -> Result<Option<Vec<Vote>>, ClientError> {
+			Ok(self.votes.clone())
+		}
+		async fn chain_page(&self, _: &str, _: &ChainQuery) -> Result<ChainPage, ClientError> {
+			unscripted()
+		}
+		async fn history_page(&self, _: &str, _: &HistoryQuery) -> Result<HistoryPage, ClientError> {
+			unscripted()
+		}
+		async fn global_history_page(&self, _: &HistoryQuery) -> Result<HistoryPage, ClientError> {
+			unscripted()
+		}
+		async fn vote_staples_after(&self, _: BlockTime, _: Option<i64>) -> Result<Vec<VoteStaple>, ClientError> {
+			unscripted()
+		}
+		async fn node_representative(&self) -> Result<Representative, ClientError> {
+			unscripted()
+		}
+		async fn representative(&self, _: &str) -> Result<Representative, ClientError> {
+			unscripted()
+		}
+		async fn representatives(&self) -> Result<Vec<Representative>, ClientError> {
+			unscripted()
+		}
+		async fn ledger_checksum(&self) -> Result<LedgerChecksum, ClientError> {
+			unscripted()
+		}
+		async fn acls_by_principal(&self, _: &str) -> Result<Vec<Acl>, ClientError> {
+			unscripted()
+		}
+		async fn acls_by_entity(&self, _: &str) -> Result<Vec<Acl>, ClientError> {
+			unscripted()
+		}
+		async fn certificates(&self, _: &str) -> Result<Vec<Certificate>, ClientError> {
+			unscripted()
+		}
+		async fn certificate(&self, _: &str, _: [u8; 32]) -> Result<Option<Certificate>, ClientError> {
+			unscripted()
+		}
+		async fn create_vote(&self, _: &[Block], _: &[Vote], _: Option<&VoteQuote>) -> Result<Vote, ClientError> {
+			match self.vote_rejection {
+				Some(code) => Err(ledger_error(code)),
+				None => unscripted(),
+			}
+		}
+		async fn create_vote_quote(&self, _: &[Block]) -> Result<VoteQuote, ClientError> {
+			unscripted()
+		}
+		async fn publish_staple(&self, _: &VoteStaple) -> Result<bool, ClientError> {
+			for _ in 0..self.delay {
+				tokio::task::yield_now().await;
+			}
+
+			match self.publish {
+				Some(PublishReply::Published) => Ok(true),
+				Some(PublishReply::Deferred) => Ok(false),
+				Some(PublishReply::Rejected(code)) => Err(ledger_error(code)),
+				None => unscripted(),
+			}
+		}
+		async fn acls_by_principal_with_info(&self, _: &str) -> Result<serde_json::Value, ClientError> {
+			unscripted()
+		}
+		async fn node_stats(&self) -> Result<serde_json::Value, ClientError> {
+			unscripted()
+		}
+		async fn node_peers(&self) -> Result<serde_json::Value, ClientError> {
+			unscripted()
+		}
+	}
+
+	/// Hands out the scripted transport registered for each URL.
+	#[derive(Debug)]
+	struct MockFactory {
+		transports: BTreeMap<String, Arc<MockTransport>>,
+	}
+
+	impl TransportFactory for MockFactory {
+		fn create(&self, url: &str) -> Arc<dyn NodeTransport> {
+			match self.transports.get(url) {
+				Some(transport) => Arc::clone(transport) as Arc<dyn NodeTransport>,
+				None => Arc::new(MockTransport::default()),
+			}
+		}
+	}
+
+	/// A client over `reps`, listed in order and keyed by each rep's account.
+	fn mock_client(reps: Vec<(AccountRef, MockTransport)>) -> KeetaClient {
+		let mut parts = Vec::new();
+		let mut transports = BTreeMap::new();
+		for (index, (account, transport)) in reps.into_iter().enumerate() {
+			let url = alloc::format!("mock://rep-{index}");
+			parts.push(RepPart { key: account.to_string(), url: url.clone(), weight: BigInt::from(1u8) });
+			transports.insert(url, Arc::new(transport));
+		}
+
+		let factory = Arc::new(MockFactory { transports });
+		KeetaClient::with_parts(parts, factory, Arc::new(TokioRuntime), ClientConfig::default(), false)
+	}
+
+	/// An opening block plus a permanent vote on it from `rep`, stapled.
+	fn recoverable(rep: &AccountRef) -> Result<(Block, Vote, VoteStaple), Box<dyn core::error::Error>> {
+		use keetanetwork_block::testing::valid_block_builder;
+
+		let block = valid_block_builder().build()?.sign()?;
+		let now_secs = BlockTime::now().unix_millis() / 1_000;
+		// Well past the 100-year permanence threshold.
+		let vote = vote_on(rep, &block, now_secs - 60, now_secs + 200 * 365 * 86_400)?;
+		let config = ValidationConfig::default();
+		let staple = VoteStaple::try_new([block.clone()], [vote.clone()], config, BlockTime::now())?;
+		Ok((block, vote, staple))
+	}
+
+	fn vote_on(
+		issuer: &AccountRef,
+		block: &Block,
+		from_secs: i64,
+		to_secs: i64,
+	) -> Result<Vote, Box<dyn core::error::Error>> {
+		let (from, to) = validity_blocktime(from_secs, to_secs);
+		Ok(VoteBuilder::new()
+			.serial(1u8)
+			.issuer(Arc::clone(issuer))
+			.validity(from, to)
+			.add_block(block.hash())
+			.build_signed(issuer.as_ref())?)
+	}
+
+	/// Publish a staple through reps scripted with `replies` (reply, delay),
+	/// listed in order.
+	async fn transmit_with(
+		replies: &[(PublishReply, u32)],
+	) -> Result<Result<bool, ClientError>, Box<dyn core::error::Error>> {
+		let rep = generate_ed25519_ref(0xD1);
+		let (_, _, staple) = recoverable(&rep)?;
+		let reps = replies
+			.iter()
+			.enumerate()
+			.map(|(index, &(reply, delay))| {
+				let seed = 0xE0 + u8::try_from(index).unwrap_or(0);
+				(generate_ed25519_ref(seed), MockTransport::publishing(reply, delay))
+			})
+			.collect();
+
+		Ok(mock_client(reps).transmit_staple(&staple).await)
+	}
+
+	#[tokio::test]
+	async fn transmit_staple_is_false_when_every_rep_defers() -> TestResult {
+		let result = transmit_with(&[(PublishReply::Deferred, 0), (PublishReply::Deferred, 0)]).await?;
+		assert!(!result?);
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn transmit_staple_counts_already_exists_as_published() -> TestResult {
+		let replies = [(PublishReply::Deferred, 0), (PublishReply::Rejected("LEDGER_BLOCK_ALREADY_EXISTS"), 0)];
+		assert!(transmit_with(&replies).await??);
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn transmit_staple_published_wins_over_deferral_and_rejection() -> TestResult {
+		let replies = [
+			(PublishReply::Rejected("LEDGER_NOT_SUCCESSOR"), 0),
+			(PublishReply::Deferred, 0),
+			(PublishReply::Published, 0),
+		];
+		assert!(transmit_with(&replies).await??);
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn transmit_staple_reports_a_rejection_over_a_deferral() -> TestResult {
+		let replies = [(PublishReply::Deferred, 0), (PublishReply::Rejected("LEDGER_NOT_SUCCESSOR"), 0)];
+		let error = transmit_with(&replies)
+			.await?
+			.err()
+			.ok_or("a rejection must not be reported as published")?;
+		assert!(is_ledger_code(&error, "LEDGER_NOT_SUCCESSOR"));
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn transmit_staple_reports_the_first_listed_rejection() -> TestResult {
+		// Whichever rep answers last, the first-listed rep's rejection wins.
+		for (first_delay, second_delay) in [(0, 3), (3, 0)] {
+			let replies = [
+				(PublishReply::Rejected("LEDGER_NOT_SUCCESSOR"), first_delay),
+				(PublishReply::Rejected("LEDGER_NOT_OPENING"), second_delay),
+			];
+			let error = transmit_with(&replies)
+				.await?
+				.err()
+				.ok_or("every rep rejected")?;
+			assert!(is_ledger_code(&error, "LEDGER_NOT_SUCCESSOR"));
+		}
+
+		Ok(())
+	}
+
+	/// Recover a pending block that `rep` already voted on permanently, with
+	/// `rep` answering the republish with `reply`.
+	async fn recover_with(
+		reply: PublishReply,
+	) -> Result<Result<Option<VoteStaple>, ClientError>, Box<dyn core::error::Error>> {
+		let rep = generate_ed25519_ref(0xD1);
+		let (block, vote, _) = recoverable(&rep)?;
+		// `valid_block_builder` opens the chain of the 0x01-seeded account.
+		let account = generate_ed25519_ref(1);
+		let transport = MockTransport {
+			publish: Some(reply),
+			block: Some(block),
+			votes: Some(vec![vote]),
+			..MockTransport::default()
+		};
+
+		let client = mock_client(vec![(rep, transport)]);
+		Ok(client
+			.recover_account(&account, true, TransmitOptions::default())
+			.await)
+	}
+
+	#[tokio::test]
+	async fn recover_account_errors_when_the_staple_is_deferred() -> TestResult {
+		let error = recover_with(PublishReply::Deferred)
+			.await?
+			.err()
+			.ok_or("a deferred staple must not be reported as recovered")?;
+		assert_eq!(error.code(), "RECOVER_PUBLISH_FAILED");
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn recover_account_returns_the_published_staple() -> TestResult {
+		assert!(recover_with(PublishReply::Published).await??.is_some());
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn send_reports_a_deferred_recovery_after_a_successor_conflict() -> TestResult {
+		let rep = generate_ed25519_ref(0xD1);
+		let (block, vote, _) = recoverable(&rep)?;
+		// The rep rejects the send's vote with a successor conflict, so `send`
+		// recovers the pending block, whose republish the rep then defers.
+		let transport = MockTransport {
+			publish: Some(PublishReply::Deferred),
+			block: Some(block),
+			votes: Some(vec![vote]),
+			vote_rejection: Some("LEDGER_SUCCESSOR_VOTE_EXISTS"),
+			..MockTransport::default()
+		};
+
+		// `valid_block_builder` opens the chain of the 0x01-seeded account.
+		let signer = generate_ed25519_ref(1);
+		let client = mock_client(vec![(rep, transport)]).with_network(crate::Network::Test.id());
+		let user = crate::UserClient::from_parts(client, Some(signer));
+		let error = user
+			.send(
+				&generate_ed25519_ref(0xE5),
+				&generate_identifier_ref(0xE6, KeyPairType::TOKEN, 0),
+				Amount::from(1u64),
+			)
+			.await
+			.err()
+			.ok_or("a deferred recovery must not be reported as sent")?;
+		assert_eq!(error.code(), "RECOVER_PUBLISH_FAILED");
 		Ok(())
 	}
 }

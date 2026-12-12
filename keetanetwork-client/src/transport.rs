@@ -106,9 +106,13 @@ pub trait NodeTransport: core::fmt::Debug + MaybeSend + MaybeSync {
 	) -> Result<Vote, ClientError>;
 	/// Request a non-binding vote quote for `blocks`.
 	async fn create_vote_quote(&self, blocks: &[Block]) -> Result<VoteQuote, ClientError>;
-	/// Publish `staple`. A fulfilled response counts as success regardless of
-	/// the returned `publish` flag, which only reports whether this node also
-	/// voted on the staple.
+	/// Publish `staple`, returning the node's `publish` flag: `true` when the
+	/// node added the staple to its ledger, `false` when it deferred the
+	/// staple (it lacks the staple's previous block, so it queues the staple
+	/// until that block arrives).
+	///
+	/// Errors with [`ClientError::MissingPublish`] when the response omits the
+	/// flag.
 	async fn publish_staple(&self, staple: &VoteStaple) -> Result<bool, ClientError>;
 	/// The aggregate ACL-with-info view for principal `account` (opaque JSON;
 	/// std-only, as it returns a `serde_json::Value`).
@@ -487,8 +491,11 @@ mod backend {
 
 		async fn publish_staple(&self, staple: &VoteStaple) -> Result<bool, ClientError> {
 			let body = types::PublishVoteStapleBody { votes_and_blocks: B64.encode(staple.as_bytes()) };
-			self.client.publish_vote_staple(&body).await?;
-			Ok(true)
+			let response = self.client.publish_vote_staple(&body).await?;
+			response
+				.into_inner()
+				.publish
+				.ok_or(ClientError::MissingPublish)
 		}
 	}
 
@@ -957,8 +964,8 @@ mod wasi_backend {
 
 		async fn publish_staple(&self, staple: &VoteStaple) -> Result<bool, ClientError> {
 			let body = types::PublishVoteStapleBody { votes_and_blocks: B64.encode(staple.as_bytes()) };
-			let _: types::PublishVoteStapleResponse = self.post_json("/node/publish", &body).await?;
-			Ok(true)
+			let response: types::PublishVoteStapleResponse = self.post_json("/node/publish", &body).await?;
+			response.publish.ok_or(ClientError::MissingPublish)
 		}
 	}
 }
