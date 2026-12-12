@@ -18,9 +18,10 @@ use keetanetwork_block::{
 use keetanetwork_client::{
 	AcceptSwapRequest, ChainQuery, ClientConfig, ClientError, CreateSwapRequest, HistoryQuery, InitializeNetwork,
 	KeetaClient, KeetaNetError, LedgerSide, Network, NodeErrorType, RepEndpoint, TransactionBuilder, TransmitOptions,
-	UserClient,
+	UserClient, Vote, VoteStaple,
 };
 use keetanetwork_utils::node_harness::E2eNode;
+use keetanetwork_vote::ValidationConfig;
 use num_bigint::BigInt;
 use serde_json::{json, Value};
 
@@ -1657,6 +1658,64 @@ async fn test_multi_rep_sync_repairs_lagging_rep() -> Result<(), Box<dyn core::e
 	assert_converged_send(&mut fixture, &block, &accounts).await?;
 
 	Ok(())
+}
+
+/// A staple of `block` endorsed by the primary rep alone. Until weight is
+/// redistributed, genesis delegates the whole supply to the primary, so its
+/// vote alone carries quorum.
+fn primary_staple(node: &mut E2eNode, block: &Block) -> Result<(String, VoteStaple), Box<dyn core::error::Error>> {
+	let (_temporary, permanent) = stage_quorum_side_votes(node, 1, &block_hex(block))?;
+
+	let vote = Vote::try_from(hex::decode(&permanent)?)?;
+	let staple = VoteStaple::try_new([block.clone()], [vote], ValidationConfig::default(), BlockTime::now())?;
+	Ok((permanent, staple))
+}
+
+/// A rep that lacks a staple's previous block defers it (`publish: false`):
+/// the client must report the staple as not published, and the rep must add
+/// it once the previous block arrives (#58).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_multi_rep_lagging_rep_defers_staple_until_previous_arrives() -> Result<(), Box<dyn core::error::Error>> {
+	let mut fixture = ClusterFixture::start(CLUSTER_REPS).await?;
+	let trusted = fixture.trusted.clone();
+	let accounts = fixture.accounts()?;
+	let network = BigInt::from_str(&ready_field(&fixture.node, "network"))?;
+
+	let reps = cluster_reps(&fixture.node)?;
+	let primary = KeetaClient::new(reps[0].api_url()).with_network(network.clone());
+	let lagging = KeetaClient::new(reps[1].api_url()).with_network(network);
+
+	// B1 lands on the primary's main ledger only; the direct add does not
+	// broadcast, so rep 1 stays at the prior head.
+	let first = send_block(&primary, &accounts, &accounts.recipient, SEND_AMOUNT).await?;
+	let (first_vote, first_staple) = primary_staple(&mut fixture.node, &first)?;
+	ledger_add(&mut fixture.node, 0, &[first_vote], &block_hex(&first))?;
+	assert_heads_diverged(&mut fixture.node, &trusted, &first)?;
+
+	// B2 chains onto B1, so rep 1 lacks its previous block.
+	let second = send_block(&primary, &accounts, &accounts.recipient, SEND_AMOUNT).await?;
+	let second_previous = second.data().previous().to_string();
+	assert_eq!(second_previous, first.hash().to_string(), "B2 must be built on the primary's head");
+	let (_second_vote, second_staple) = primary_staple(&mut fixture.node, &second)?;
+
+	let published = lagging.transmit_staple(&second_staple).await?;
+	assert!(!published, "a rep lacking the previous block must defer the staple, not publish it");
+
+	let lagging_head = head_hashes(&mut fixture.node, &trusted)?[1].clone();
+	assert_ne!(lagging_head, second.hash().to_string(), "a deferred staple must not reach the ledger yet");
+
+	// Deliver B1; the rep must then add the deferred B2.
+	assert!(lagging.transmit_staple(&first_staple).await?, "rep 1 holds B1's previous block, so it must publish B1");
+
+	let second_hash = second.hash().to_string();
+	for _ in 0..50 {
+		if head_hashes(&mut fixture.node, &trusted)?[1] == second_hash {
+			return Ok(());
+		}
+		tokio::time::sleep(Duration::from_millis(100)).await;
+	}
+
+	Err("the deferred staple did not land once its previous block arrived".into())
 }
 
 /// Queries that depend on mutating the node's ledger state.

@@ -2432,8 +2432,9 @@ mod tests {
 	}
 
 	/// A representative that answers publishes, pending-block, vote, and
-	/// block lookups from a script. Every other endpoint fails as if the
-	/// node were unreachable.
+	/// block lookups from a script, rejects vote requests with
+	/// `vote_rejection` when set, and reports every account as unopened.
+	/// Every other endpoint fails as if the node were unreachable.
 	#[derive(Debug, Default)]
 	struct MockTransport {
 		publish: Option<PublishReply>,
@@ -2441,6 +2442,8 @@ mod tests {
 		delay: u32,
 		block: Option<Block>,
 		votes: Option<Vec<Vote>>,
+		/// Ledger error code every vote request is rejected with.
+		vote_rejection: Option<&'static str>,
 	}
 
 	impl MockTransport {
@@ -2483,7 +2486,7 @@ mod tests {
 			unscripted()
 		}
 		async fn head_block(&self, _: &str) -> Result<Option<Block>, ClientError> {
-			unscripted()
+			Ok(None)
 		}
 		async fn account_head_info(&self, _: &str) -> Result<Option<(Block, Amount)>, ClientError> {
 			unscripted()
@@ -2545,7 +2548,10 @@ mod tests {
 			unscripted()
 		}
 		async fn create_vote(&self, _: &[Block], _: &[Vote], _: Option<&VoteQuote>) -> Result<Vote, ClientError> {
-			unscripted()
+			match self.vote_rejection {
+				Some(code) => Err(ledger_error(code)),
+				None => unscripted(),
+			}
 		}
 		async fn create_vote_quote(&self, _: &[Block]) -> Result<VoteQuote, ClientError> {
 			unscripted()
@@ -2712,7 +2718,12 @@ mod tests {
 		let (block, vote, _) = recoverable(&rep)?;
 		// `valid_block_builder` opens the chain of the 0x01-seeded account.
 		let account = generate_ed25519_ref(1);
-		let transport = MockTransport { publish: Some(reply), delay: 0, block: Some(block), votes: Some(vec![vote]) };
+		let transport = MockTransport {
+			publish: Some(reply),
+			block: Some(block),
+			votes: Some(vec![vote]),
+			..MockTransport::default()
+		};
 
 		let client = mock_client(vec![(rep, transport)]);
 		Ok(client
@@ -2733,6 +2744,37 @@ mod tests {
 	#[tokio::test]
 	async fn recover_account_returns_the_published_staple() -> TestResult {
 		assert!(recover_with(PublishReply::Published).await??.is_some());
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn send_reports_a_deferred_recovery_after_a_successor_conflict() -> TestResult {
+		let rep = generate_ed25519_ref(0xD1);
+		let (block, vote, _) = recoverable(&rep)?;
+		// The rep rejects the send's vote with a successor conflict, so `send`
+		// recovers the pending block, whose republish the rep then defers.
+		let transport = MockTransport {
+			publish: Some(PublishReply::Deferred),
+			block: Some(block),
+			votes: Some(vec![vote]),
+			vote_rejection: Some("LEDGER_SUCCESSOR_VOTE_EXISTS"),
+			..MockTransport::default()
+		};
+
+		// `valid_block_builder` opens the chain of the 0x01-seeded account.
+		let signer = generate_ed25519_ref(1);
+		let client = mock_client(vec![(rep, transport)]).with_network(crate::Network::Test.id());
+		let user = crate::UserClient::from_parts(client, Some(signer));
+		let error = user
+			.send(
+				&generate_ed25519_ref(0xE5),
+				&generate_identifier_ref(0xE6, KeyPairType::TOKEN, 0),
+				Amount::from(1u64),
+			)
+			.await
+			.err()
+			.ok_or("a deferred recovery must not be reported as sent")?;
+		assert_eq!(error.code(), "RECOVER_PUBLISH_FAILED");
 		Ok(())
 	}
 }
