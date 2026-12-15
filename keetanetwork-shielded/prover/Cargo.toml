@@ -1,0 +1,35 @@
+[package]
+name = "keetanetwork-shielded-prover"
+description = "Witness generation and proving of keeta-spend-v1, native and wasm32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["cli"]
+# The `keeta-shielded-prover` command (JSON witnesses).
+cli = ["dep:serde_json", "dep:hex"]
+
+[[bin]]
+name = "keeta-shielded-prover"
+required-features = ["cli"]
+
+[dependencies]
+keetanetwork-shielded-air.workspace = true
+keetanetwork-shielded-verifier.workspace = true
+keetanetwork-shielded-core = { workspace = true, features = ["native"] }
+zeroize.workspace = true
+p3-air.workspace = true
+p3-field.workspace = true
+p3-koala-bear.workspace = true
+p3-matrix.workspace = true
+p3-uni-stark.workspace = true
+postcard.workspace = true
+serde_json = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+hex.workspace = true
+sha2.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "keeta-stark-verifier"
+description = "Verifies the shielded pool's keeta-spend-v1 proofs: no state, no effects, deployed with no admin"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Only a cdylib: an rlib as well would rule out link-time optimization,
+# and the verifier needs it to fit the code size limit.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+keetanetwork-contract-std = { path = "../../../../keetanetwork-contract-std" }
+keetanetwork-shielded-verifier = { path = "../../../../keetanetwork-shielded/verifier", features = ["contract"] }
+# Plonky3's spans, compiled out.
+tracing = { version = "0.1.44", default-features = false, features = ["max_level_off", "release_max_level_off"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

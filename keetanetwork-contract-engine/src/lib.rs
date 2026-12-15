@@ -32,6 +32,7 @@ pub mod host;
 mod memory;
 mod overlay;
 mod vm;
+mod zk;
 
 pub use address::{from_address, parse_account, to_address, token_address};
 pub use engine::{

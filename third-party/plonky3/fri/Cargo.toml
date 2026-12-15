@@ -1,0 +1,40 @@
+[package]
+name = "p3-fri"
+description = "An implementation of the FRI low-degree test (LDT) protocol used in zero-knowledge proof systems."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+parallel = ["p3-maybe-rayon/parallel"]
+# Lets the embedder compute the DEEP linear combinations (`p3_fri_external_lc`).
+external-lc = []
+# The DEEP sums at the opening points and the final polynomial through the embedder's field
+# arithmetic (`p3-field/external-ops`).
+external-ops = ["p3-field/external-ops"]
+# Short insertion sorts on the verifier's path (`p3-util/small-sorts`).
+small-sorts = ["p3-util/small-sorts"]
+
+[dependencies]
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-matrix.workspace = true
+p3-maybe-rayon.workspace = true
+p3-security.workspace = true
+p3-util.workspace = true
+
+itertools.workspace = true
+rand = { workspace = true, features = ["std_rng"] }
+serde = { workspace = true, features = ["derive", "alloc"] }
+spin.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

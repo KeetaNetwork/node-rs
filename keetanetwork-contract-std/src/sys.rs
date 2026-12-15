@@ -91,6 +91,11 @@ syscalls! {
 	fn keeta_memmove(dest: *mut u8, src: *const u8, len: u64) -> u64 = syscall::MEMMOVE;
 	fn keeta_memset(dest: *mut u8, byte: u64, len: u64) -> u64 = syscall::MEMSET;
 	fn keeta_memcmp(a: *const u8, b: *const u8, len: u64, out: *mut i32) -> u64 = syscall::MEMCMP;
+	fn keeta_poseidon2_permute(states: *mut u32, count: u64) -> u64 = syscall::POSEIDON2_PERMUTE;
+	fn keeta_poseidon2_compress(input: *const u32, count: u64, out: *mut u32) -> u64 = syscall::POSEIDON2_COMPRESS;
+	fn keeta_poseidon2_hash(domain: u64, input: *const u32, len: u64, out: *mut u32) -> u64 = syscall::POSEIDON2_HASH;
+	fn keeta_poseidon2_merkle(path: *const u32, index: u64, depth: u64, out: *mut u32) -> u64 = syscall::POSEIDON2_MERKLE;
+	fn keeta_koalabear(op: u64, out: *mut u32, a: *const u32, b: *const u32, n: u64) -> u64 = syscall::KOALABEAR;
 }
 
 /// The memory functions the compiler calls, in place of the platform

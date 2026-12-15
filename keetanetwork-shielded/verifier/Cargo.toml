@@ -1,0 +1,53 @@
+[package]
+name = "keetanetwork-shielded-verifier"
+description = "no_std verifier of keeta-spend-v1 proofs, for the verifier contract, the relayer and the wallet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# For the verifier contract: trust the AIR's degree instead of a symbolic pass (smaller code), define
+# `p3_fri_external_lc` and `p3_field_external_op` so the DEEP combinations, the periodic columns, batch
+# inversions and the final polynomial run through `keeta_koalabear` on sBPF, and supply the transcript
+# fingerprints of this configuration instead of computing them; and sort the verifier's short lists by
+# insertion (the same orders, far less code).
+contract = [
+	"p3-uni-stark/skip-symbolic",
+	"p3-fri/external-lc",
+	"p3-fri/external-ops",
+	"p3-commit/external-ops",
+	"p3-field/external-ops",
+	"p3-fri/small-sorts",
+	"p3-merkle-tree/small-sorts",
+	"p3-challenger/known-digests",
+]
+
+[dependencies]
+keetanetwork-shielded-air.workspace = true
+keetanetwork-shielded-core.workspace = true
+p3-air.workspace = true
+p3-challenger.workspace = true
+p3-commit.workspace = true
+p3-dft.workspace = true
+p3-field.workspace = true
+p3-fri.workspace = true
+p3-koala-bear.workspace = true
+p3-merkle-tree.workspace = true
+p3-symmetric.workspace = true
+p3-uni-stark.workspace = true
+rand.workspace = true
+postcard.workspace = true
+
+[target.'cfg(not(target_os = "solana"))'.dependencies]
+p3-sha256.workspace = true
+
+[target.'cfg(target_os = "solana")'.dependencies]
+keetanetwork-contract-std = { path = "../../keetanetwork-contract-std" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+[dev-dependencies]
+p3-keccak.workspace = true

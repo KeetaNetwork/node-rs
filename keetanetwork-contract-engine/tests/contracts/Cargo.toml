@@ -13,10 +13,51 @@
 # the contracts spell out their package fields rather than inheriting them.
 [workspace]
 resolver = "2"
-members = ["keeta-escrow", "keeta-pet", "keeta-pet-shop", "keeta-probe", "keeta-tip-jar"]
+members = ["keeta-escrow", "keeta-pet", "keeta-pet-shop", "keeta-probe", "keeta-tip-jar", "keeta-shielded-pool", "keeta-stark-verifier", "keeta-zk-probe"]
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 overflow-checks = true
+
+# The shielded pool's verifier fits the code size limit only at these levels.
+[profile.release.package.keeta-stark-verifier]
+opt-level = "s"
+overflow-checks = false
+
+[profile.release.package.keetanetwork-shielded-verifier]
+opt-level = 2
+overflow-checks = false
+
+# No overflow checks in the verifier's own code and the Plonky3 crates it runs: every
+# length or index the proof controls is compared before any arithmetic uses it. Crates
+# the pool shares keep them.
+[profile.release.package.p3-air]
+overflow-checks = false
+[profile.release.package.p3-challenger]
+overflow-checks = false
+[profile.release.package.p3-commit]
+overflow-checks = false
+[profile.release.package.p3-dft]
+overflow-checks = false
+[profile.release.package.p3-field]
+overflow-checks = false
+[profile.release.package.p3-fri]
+overflow-checks = false
+[profile.release.package.p3-koala-bear]
+overflow-checks = false
+[profile.release.package.p3-matrix]
+overflow-checks = false
+[profile.release.package.p3-merkle-tree]
+overflow-checks = false
+[profile.release.package.p3-monty-31]
+overflow-checks = false
+[profile.release.package.p3-symmetric]
+overflow-checks = false
+[profile.release.package.p3-uni-stark]
+overflow-checks = false
+[profile.release.package.p3-util]
+overflow-checks = false
+[profile.release.package.keetanetwork-shielded-air]
+overflow-checks = false

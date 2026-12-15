@@ -1475,3 +1475,311 @@ fn contracts_administer_other_tokens_only_when_granted() {
 	assert!(message.contains("has no ACCESS"), "{message}");
 	assert_eq!(world.host.supply_of(&token), Some(big(1_005)));
 }
+
+// ---------------------------------------------------------------------------
+// Zero-knowledge host functions
+// ---------------------------------------------------------------------------
+
+use keetanetwork_contract_engine::gas;
+use keetanetwork_contract_std::abi::zk::{op, P};
+use p3_field::{PrimeCharacteristicRing, PrimeField32};
+use p3_koala_bear::{default_koalabear_poseidon2_16, KoalaBear};
+use p3_symmetric::Permutation;
+
+const PERMUTE: u8 = 0;
+const COMPRESS: u8 = 1;
+const HASH: u8 = 2;
+const MERKLE: u8 = 3;
+const KOALABEAR: u8 = 4;
+
+const KAT_IN: [u32; 16] = [
+	894848333, 1437655012, 1200606629, 1690012884, 71131202, 1749206695, 1717947831, 120589055, 19776022, 42382981,
+	1831865506, 724844064, 171220207, 1299207443, 227047920, 1783754913,
+];
+const KAT_OUT: [u32; 16] = [
+	1934285469, 604889435, 133449501, 1026180808, 1830659359, 176667110, 1391183747, 351743874, 1238264085, 1292768839,
+	2023573270, 1201586780, 1360691759, 1230682461, 748270449, 651545025,
+];
+
+/// Run `function` in the probe; the buffer afterwards, or the error.
+fn zk_call(
+	world: &mut World,
+	probe: &str,
+	function: u8,
+	(relative, read_only): (u8, u8),
+	args: [u64; 5],
+	buffer: &[u32],
+	gas_limit: u64,
+) -> Result<(Vec<u32>, u64), EngineError> {
+	let alice = world.alice.clone();
+	let call = world.call(&alice).with_gas_limit(gas_limit);
+	let data = keeta_zk_probe::instruction(function, relative, read_only, args, buffer);
+	let outcome = world.execute(&call, &Instruction::new(probe, vec![], data))?;
+	let words = outcome
+		.data
+		.unwrap_or_default()
+		.chunks_exact(4)
+		.map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+		.collect();
+	Ok((words, outcome.gas_used))
+}
+
+/// A Poseidon2 permutation computed in the test, with Plonky3.
+fn reference_permute(state: &[u32]) -> Vec<u32> {
+	let mut state: [KoalaBear; 16] = core::array::from_fn(|i| KoalaBear::new(state[i]));
+	default_koalabear_poseidon2_16().permute_mut(&mut state);
+	state.iter().map(PrimeField32::as_canonical_u32).collect()
+}
+
+fn reference_compress(left: &[u32], right: &[u32]) -> Vec<u32> {
+	let permuted = reference_permute(&[left, right].concat());
+	(0..8)
+		.map(|i| {
+			let sum = [left[i], right[i], permuted[i], permuted[8 + i]]
+				.iter()
+				.fold(KoalaBear::ZERO, |sum, x| sum + KoalaBear::new(*x));
+			sum.as_canonical_u32()
+		})
+		.collect()
+}
+
+fn reference_hash(domain: u32, input: &[u32]) -> Vec<u32> {
+	let mut state = vec![0u32; 16];
+	state[8] = domain;
+	state[9] = input.len() as u32;
+	for chunk in input.chunks(8) {
+		state[..8].fill(0);
+		state[..chunk.len()].copy_from_slice(chunk);
+		state = reference_permute(&state);
+	}
+	state[..8].to_vec()
+}
+
+fn words(seed: u32, len: usize) -> Vec<u32> {
+	(0..len as u32)
+		.map(|i| (seed.wrapping_mul(2_654_435_761) ^ i.wrapping_mul(2_246_822_519)) % P)
+		.collect()
+}
+
+#[test]
+fn zk_poseidon2_functions_give_known_answers() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-zk-probe");
+	let gas = GAS_LIMIT;
+
+	// Plonky3's known answer, twice over in one call.
+	let states = [KAT_IN, KAT_IN].concat();
+	let (out, _) = zk_call(&mut world, &probe, PERMUTE, (1, 0), [0, 2, 0, 0, 0], &states, gas).unwrap();
+	assert_eq!(out, [KAT_OUT, KAT_OUT].concat());
+
+	// Two compressions written over their own input.
+	let pairs = words(1, 32);
+	let (out, _) = zk_call(&mut world, &probe, COMPRESS, (0b101, 0), [0, 2, 0, 0, 0], &pairs, gas).unwrap();
+	let expected = [reference_compress(&pairs[..8], &pairs[8..16]), reference_compress(&pairs[16..24], &pairs[24..])];
+	assert_eq!(out[..16], expected.concat());
+
+	// A hash of 11 elements into a digest after them.
+	let mut buffer = words(2, 11);
+	buffer.resize(19, 0);
+	let (out, _) = zk_call(&mut world, &probe, HASH, (0b1010, 0), [0x4b53_0103, 0, 11, 44, 0], &buffer, gas).unwrap();
+	assert_eq!(out[11..], reference_hash(0x4b53_0103, &buffer[..11]));
+
+	// A path of depth 2, the leaf a right child then a left one.
+	let mut buffer = words(3, 24);
+	buffer.resize(48, 0);
+	let (out, _) = zk_call(&mut world, &probe, MERKLE, (0b1001, 0), [0, 0b01, 2, 96, 0], &buffer, gas).unwrap();
+	let first = reference_compress(&buffer[8..16], &buffer[..8]);
+	let second = reference_compress(&first, &buffer[16..24]);
+	assert_eq!(out[24..], [buffer[..8].to_vec(), first, second].concat());
+}
+
+#[test]
+fn zk_koalabear_operations_give_known_answers() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-zk-probe");
+	let gas = GAS_LIMIT;
+	let one = [1, 0, 0, 0, 0];
+	let x = [0, 1, 0, 0, 0];
+	let x4 = [0, 0, 0, 0, 1];
+
+	// X * X^4 = 1 - X^2, written over `a`.
+	let buffer = [x, x4].concat();
+	let (out, _) =
+		zk_call(&mut world, &probe, KOALABEAR, (0b1110, 0), [op::EXT_MUL, 0, 0, 20, 1], &buffer, gas).unwrap();
+	assert_eq!(out[..5], [1, 0, P - 1, 0, 0]);
+
+	// Batch inversion, then a product back to one.
+	let values = words(4, 20);
+	let mut buffer = values.clone();
+	buffer.resize(40, 0);
+	let (out, _) =
+		zk_call(&mut world, &probe, KOALABEAR, (0b110, 0), [op::EXT_INV, 80, 0, 0, 4], &buffer, gas).unwrap();
+	let mut buffer = out;
+	buffer.resize(60, 0);
+	let (out, _) =
+		zk_call(&mut world, &probe, KOALABEAR, (0b1110, 0), [op::EXT_MUL, 160, 0, 80, 4], &buffer, gas).unwrap();
+	assert_eq!(out[40..], one.repeat(4));
+
+	// The DEEP sum: 1 * (p - 1) + X * 2.
+	let buffer = [one.to_vec(), x.to_vec(), vec![P - 1, 2], vec![0; 5]].concat();
+	let (out, _) =
+		zk_call(&mut world, &probe, KOALABEAR, (0b1110, 0), [op::EXT_DOT_BASE, 48, 0, 40, 2], &buffer, gas).unwrap();
+	assert_eq!(out[12..], [P - 1, 2, 0, 0, 0]);
+
+	// A FRI fold of arity 2 at beta = 0: the mean of the pair.
+	let mut buffer = [vec![2, 0, 0, 0, 0, 4, 0, 0, 0, 0], vec![0, 0, 0, 0, 0, 0, 0, 1]].concat();
+	buffer.resize(23, 0);
+	let (out, _) =
+		zk_call(&mut world, &probe, KOALABEAR, (0b1110, 0), [op::FRI_FOLD, 72, 0, 40, 1], &buffer, gas).unwrap();
+	assert_eq!(out[18..], [3, 0, 0, 0, 0]);
+}
+
+#[test]
+fn zk_malformed_input_aborts_the_call() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-zk-probe");
+	let gas = GAS_LIMIT;
+	let mut refused =
+		|function, masks, args, buffer: &[u32]| zk_call(&mut world, &probe, function, masks, args, buffer, gas);
+
+	let message = |result: Result<(Vec<u32>, u64), EngineError>| contract_error(result);
+	let mut bad = KAT_IN;
+	bad[3] = P;
+	assert!(message(refused(PERMUTE, (1, 0), [0, 1, 0, 0, 0], &bad)).contains("non-canonical element"));
+	assert!(message(refused(PERMUTE, (1, 0), [0, 0, 0, 0, 0], &KAT_IN)).contains("state count out of range"));
+	assert!(message(refused(PERMUTE, (1, 0), [0, 65, 0, 0, 0], &KAT_IN)).contains("state count out of range"));
+	assert!(message(refused(COMPRESS, (0b101, 0), [0, 1, 4, 0, 0], &[0; 24])).contains("output overlaps"));
+	assert!(message(refused(HASH, (0b1010, 0), [u64::from(P), 0, 1, 4, 0], &[0; 9])).contains("non-canonical"));
+	assert!(message(refused(HASH, (0b1010, 0), [1, 0, 1025, 4, 0], &[0; 9])).contains("input length out of range"));
+	assert!(message(refused(HASH, (0b1010, 0), [1, 0, 8, 4, 0], &[0; 16])).contains("output overlaps"));
+	assert!(message(refused(MERKLE, (0b1001, 0), [0, 4, 2, 96, 0], &[0; 48])).contains("index out of range"));
+	assert!(message(refused(MERKLE, (0b1001, 0), [0, 0, 33, 96, 0], &[0; 48])).contains("depth out of range"));
+	assert!(message(refused(KOALABEAR, (0b110, 0), [0, 0, 0, 0, 1], &[0; 10])).contains("unknown operation"));
+	assert!(
+		message(refused(KOALABEAR, (0b110, 0), [op::EXT_INV, 0, 0, 0, 1], &[0; 10])).contains("zero has no inverse")
+	);
+	assert!(
+		message(refused(KOALABEAR, (0b110, 0), [op::EXT_MUL, 0, 0, 0, 4097], &[0; 10])).contains("count out of range")
+	);
+	assert!(message(refused(KOALABEAR, (0b1110, 0), [op::EXT_MUL, 4, 0, 20, 1], &[0; 10])).contains("overlaps"));
+	assert!(message(refused(KOALABEAR, (0b1110, 0), [op::EXT_DOT, 0, 0, 20, 1], &[0; 10])).contains("overlaps"));
+	let mut fold = vec![0u32; 23];
+	fold[17] = 4;
+	assert!(message(refused(KOALABEAR, (0b1110, 0), [op::FRI_FOLD, 72, 0, 40, 1], &fold)).contains("arity"));
+
+	// Memory the contract does not have, or may not write.
+	let vm_error = |result: Result<(Vec<u32>, u64), EngineError>| match result {
+		Err(EngineError::Vm { message }) => message,
+		other => panic!("expected a VM error, got {other:?}"),
+	};
+	assert!(!vm_error(refused(PERMUTE, (0, 0), [0x10, 1, 0, 0, 0], &[])).is_empty());
+	assert!(!vm_error(refused(HASH, (0b0010, 0b1000), [1, 0, 8, 0, 0], &[0; 8])).is_empty());
+	assert!(!vm_error(refused(KOALABEAR, (0b1100, 0b0010), [op::EXT_ADD, 0, 0, 20, 1], &[0; 10])).is_empty());
+}
+
+#[test]
+fn zk_gas_is_charged_by_count_before_memory_is_read() {
+	let mut world = World::new();
+	let probe = world.deploy("keeta-zk-probe");
+	let states = [KAT_IN, KAT_IN].concat();
+	let (_, permute_one) = zk_call(&mut world, &probe, PERMUTE, (1, 0), [0, 1, 0, 0, 0], &states, GAS_LIMIT).unwrap();
+	let (_, permute_two) = zk_call(&mut world, &probe, PERMUTE, (1, 0), [0, 2, 0, 0, 0], &states, GAS_LIMIT).unwrap();
+	assert_eq!(permute_two - permute_one, gas::POSEIDON2_PERM);
+
+	let product = [1u32, 2, 3, 4, 5].repeat(4);
+	let mul = |n| [op::EXT_MUL, 0, 0, 40, n];
+	let (_, one) = zk_call(&mut world, &probe, KOALABEAR, (0b1110, 0), mul(1), &product, GAS_LIMIT).unwrap();
+	let (_, two) = zk_call(&mut world, &probe, KOALABEAR, (0b1110, 0), mul(2), &product, GAS_LIMIT).unwrap();
+	assert_eq!(two - one, gas::KOALABEAR_EXT_MUL);
+
+	// Unaffordable work fails for gas before the (unmapped) memory is touched.
+	let unmapped = [0x10, 64, 0, 0, 0];
+	assert!(matches!(
+		zk_call(&mut world, &probe, PERMUTE, (0, 0), unmapped, &[], GAS_LIMIT),
+		Err(EngineError::Vm { .. })
+	));
+	let limit = permute_one + gas::POSEIDON2_PERM;
+	assert!(matches!(zk_call(&mut world, &probe, PERMUTE, (0, 0), unmapped, &[], limit), Err(EngineError::OutOfGas)));
+}
+
+// ---------------------------------------------------------------------------
+// The STARK verifier
+// ---------------------------------------------------------------------------
+
+/// The network's most gas for one call (`MAX_CONTRACT_GAS_LIMIT`).
+const MAX_CALL_GAS: u64 = 10_000_000;
+
+/// A fixed-seed `keeta-spend-v1` proof (the prover's vectors), as the
+/// verifier's instruction data: the public values, then the proof.
+fn stark_proof(name: &str) -> Vec<u8> {
+	let vectors = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../keetanetwork-shielded/vectors/proofs");
+	let path = vectors.join(format!("{name}.bin"));
+	std::fs::read(&path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+}
+
+fn verify_stark(world: &mut World, verifier: &str, data: Vec<u8>) -> Result<LedgerOutcome, EngineError> {
+	let alice = world.alice.clone();
+	let call = world.call(&alice).with_gas_limit(MAX_CALL_GAS);
+	world.execute(&call, &Instruction::new(verifier, vec![], data))
+}
+
+#[test]
+fn stark_verifier_accepts_pool_sized_proofs_within_the_limits() {
+	let mut world = World::new();
+	let verifier = world.deploy("keeta-stark-verifier");
+	let code = elf("keeta-stark-verifier").len();
+	assert!(code <= 512 * 1024, "{code} bytes of code");
+	for name in ["transfer", "withdraw"] {
+		let data = stark_proof(name);
+		assert!(data.len() <= 64 * 1024, "{} bytes of data", data.len());
+		let outcome = verify_stark(&mut world, &verifier, data.clone()).expect("the proof verifies");
+		assert!(outcome.gas_used < MAX_CALL_GAS);
+		assert!(outcome.data.is_none() && outcome.effects.is_empty() && outcome.writes.is_empty());
+		println!(
+			"stark verifier: {name} proof {} bytes, call data {} bytes, gas {}, code {code} bytes",
+			data.len() - 256,
+			data.len(),
+			outcome.gas_used
+		);
+	}
+}
+
+#[test]
+fn stark_verifier_refuses_altered_proofs() {
+	let mut world = World::new();
+	let verifier = world.deploy("keeta-stark-verifier");
+	let data = stark_proof("transfer");
+	let mut refused = |data: Vec<u8>| contract_error(verify_stark(&mut world, &verifier, data));
+
+	// Another public input, or another proof for these public values.
+	let mut changed = data.clone();
+	changed[0] ^= 1;
+	assert_eq!(refused(changed), "verifier: proof rejected");
+	let mut other = stark_proof("withdraw");
+	other[..256].copy_from_slice(&data[..256]);
+	assert_eq!(refused(other), "verifier: proof rejected");
+
+	// Malformed data.
+	assert_eq!(refused(data[..255].to_vec()), "verifier: bad public values");
+	let mut large = data.clone();
+	large[..4].copy_from_slice(&P.to_le_bytes());
+	assert_eq!(refused(large), "verifier: bad public values");
+	assert_eq!(refused(data[..data.len() - 1].to_vec()), "verifier: bad proof encoding");
+	let mut longer = data.clone();
+	longer.push(0);
+	assert_eq!(refused(longer), "verifier: bad proof encoding");
+
+	// One flipped bit anywhere in the proof: never accepted.
+	for offset in (256..data.len()).step_by(1_999) {
+		let mut flipped = data.clone();
+		flipped[offset] ^= 0x10;
+		let message = refused(flipped);
+		assert!(message.starts_with("verifier: ") || message.starts_with("panicked"), "{offset}: {message}");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The shielded pool
+// ---------------------------------------------------------------------------
+
+mod shielded_pool;

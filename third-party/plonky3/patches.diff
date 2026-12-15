@@ -1,0 +1,745 @@
+diff --git a/air/src/symbolic/fold.rs b/air/src/symbolic/fold.rs
+index 5fb8e3d..50e35f9 100644
+--- a/air/src/symbolic/fold.rs
++++ b/air/src/symbolic/fold.rs
+@@ -2,7 +2,15 @@
+ 
+ use alloc::vec::Vec;
+ 
+-use hashbrown::HashMap;
++// scratch patch: deterministic hasher (sBPF has no writable statics for foldhash's global seed)
++#[derive(Default, Clone, Copy)]
++pub(crate) struct PtrHasher(u64);
++impl core::hash::Hasher for PtrHasher {
++    fn finish(&self) -> u64 { self.0 }
++    fn write(&mut self, bytes: &[u8]) { for b in bytes { self.0 = (self.0 ^ *b as u64).wrapping_mul(0x100000001b3); } }
++    fn write_usize(&mut self, i: usize) { self.0 = (i as u64).wrapping_mul(0x9E3779B97F4A7C15).rotate_left(29); }
++}
++type HashMap<K, V> = hashbrown::HashMap<K, V, core::hash::BuildHasherDefault<PtrHasher>>;
+ use p3_field::{ExtensionField, Field};
+ 
+ use super::{BaseLeaf, ExtLeaf, SymbolicExpr, SymbolicExpression, SymbolicExpressionExt};
+@@ -68,7 +76,7 @@ pub fn fold_symbolic_expressions<'a, A: 'a, V: SymbolicExprVisitor<'a, A>>(
+     if roots.is_empty() {
+         return Vec::new();
+     }
+-    let mut cache = HashMap::with_capacity(16);
++    let mut cache = HashMap::with_capacity_and_hasher(16, Default::default());
+     let mut stack = Vec::with_capacity(16);
+     roots
+         .iter()
+@@ -232,7 +240,7 @@ pub fn resolve_symbolic_expressions_ext<
+         roots,
+         &mut ExtensionResolver {
+             builder,
+-            bases: HashMap::new(),
++            bases: HashMap::default(),
+             base_stack: Vec::new(),
+         },
+     )
+diff --git a/air/src/symbolic/next_row.rs b/air/src/symbolic/next_row.rs
+index a2665b3..878faaf 100644
+--- a/air/src/symbolic/next_row.rs
++++ b/air/src/symbolic/next_row.rs
+@@ -4,7 +4,8 @@ use alloc::vec;
+ use alloc::vec::Vec;
+ use core::fmt;
+ 
+-use hashbrown::HashMap;
++use crate::symbolic::fold::PtrHasher;
++type HashMap<K, V> = hashbrown::HashMap<K, V, core::hash::BuildHasherDefault<PtrHasher>>;
+ use p3_field::{ExtensionField, Field};
+ use thiserror::Error;
+ 
+@@ -123,7 +124,7 @@ impl<F: Field, EF: ExtensionField<F>> SymbolicConstraints<F, EF> {
+         let extension_roots: Vec<_> = self.extension_constraints.iter().collect();
+         let mut ext_reads = ExtNextRowReads {
+             inner: &mut reads,
+-            bases: HashMap::new(),
++            bases: HashMap::default(),
+             base_stack: Vec::new(),
+         };
+         fold_symbolic_expressions(&extension_roots, &mut ext_reads);
+diff --git a/challenger/Cargo.toml b/challenger/Cargo.toml
+index 2f57beb..632a435 100644
+--- a/challenger/Cargo.toml
++++ b/challenger/Cargo.toml
+@@ -13,6 +13,9 @@ categories.workspace = true
+ parallel = ["p3-maybe-rayon/parallel"]
+ # Shared transcript-seed checks, pulled in as a dev-dependency by consumers.
+ test-utils = []
++# Lets the embedder supply the Keccak-256 fingerprints it already knows
++# (`p3_fs_known_pattern_hash`, `p3_fs_known_basis`) instead of computing them.
++known-digests = []
+ 
+ [dependencies]
+ p3-field.workspace = true
+diff --git a/challenger/src/fs/pattern/sequence.rs b/challenger/src/fs/pattern/sequence.rs
+index 32ab484..4fe6f28 100644
+--- a/challenger/src/fs/pattern/sequence.rs
++++ b/challenger/src/fs/pattern/sequence.rs
+@@ -113,7 +113,7 @@ impl InteractionPattern {
+     #[must_use]
+     pub fn pattern_hash(&self) -> [u8; 32] {
+         // Render into one contiguous buffer in alternate mode.
+-        //
++        #[cfg(feature = "known-digests")] if let Some(digest) = unsafe { p3_fs_known_pattern_hash(self) } { return digest; } // SAFETY: plain values.
+         // The rendering is deterministic and self-delimiting.
+         let mut rendered = String::new();
+         // Writing into a String can only fail on allocation, which would
+@@ -498,3 +498,83 @@ mod tests {
+         assert_ne!(bb.pattern_hash(), kb.pattern_hash());
+     }
+ }
++
++#[cfg(feature = "known-digests")]
++impl InteractionPattern {
++    /// The fingerprint computed as [`Self::pattern_hash`] does without the embedder's help.
++    #[must_use]
++    pub fn rendered_hash(&self) -> [u8; 32] {
++        let mut rendered = String::new();
++        write!(&mut rendered, "{self:#}").expect("writing into a String never fails");
++        Keccak256Hash.hash_iter(rendered.bytes())
++    }
++
++    /// An injective encoding of every field the fingerprint's rendering shows, much cheaper to build than
++    /// the rendering: two patterns with the same encoding have the same fingerprint.
++    #[must_use]
++    pub fn compact_encoding(&self) -> Vec<u8> {
++        use crate::fs::pattern::step::{Length, TypeTag};
++        fn word(out: &mut Vec<u8>, value: u64) {
++            out.extend_from_slice(&value.to_le_bytes());
++        }
++        let mut out = Vec::with_capacity(96 * self.interactions.len());
++        for step in &self.interactions {
++            out.push(step.hierarchy() as u8);
++            out.push(step.kind() as u8);
++            word(&mut out, step.label().len() as u64);
++            out.extend_from_slice(step.label().as_bytes());
++            match step.length() {
++                Length::None => out.push(0),
++                Length::Scalar => out.push(1),
++                Length::Fixed(n) => {
++                    out.push(2);
++                    word(&mut out, n as u64);
++                }
++                Length::Bounded(n) => {
++                    out.push(3);
++                    word(&mut out, n as u64);
++                }
++            }
++            match step.type_tag() {
++                TypeTag::Marker => out.push(0),
++                TypeTag::Bytes => out.push(1),
++                TypeTag::Algebra { modulus, degree, basis } => {
++                    out.push(2);
++                    word(&mut out, modulus);
++                    word(&mut out, degree as u64);
++                    out.extend_from_slice(&basis);
++                }
++                TypeTag::BinaryTower { bits, degree, basis } => {
++                    out.push(3);
++                    word(&mut out, bits as u64);
++                    word(&mut out, degree as u64);
++                    out.extend_from_slice(&basis);
++                }
++                TypeTag::BinaryPolynomial { bits, modulus, degree, basis } => {
++                    out.push(4);
++                    word(&mut out, bits as u64);
++                    out.extend_from_slice(&modulus.to_le_bytes());
++                    word(&mut out, degree as u64);
++                    out.extend_from_slice(&basis);
++                }
++                TypeTag::Opaque => out.push(5),
++                TypeTag::Bits { width } => {
++                    out.push(6);
++                    word(&mut out, width as u64);
++                }
++                TypeTag::UniformBits { width } => {
++                    out.push(7);
++                    word(&mut out, width as u64);
++                }
++            }
++        }
++        out
++    }
++}
++
++#[cfg(feature = "known-digests")]
++unsafe extern "Rust" {
++    /// Returns `pattern`'s fingerprint when the embedder holds it, or `None` to have it computed. The
++    /// embedder identifies the pattern by its [`InteractionPattern::compact_encoding`].
++    fn p3_fs_known_pattern_hash(pattern: &InteractionPattern) -> Option<[u8; 32]>;
++}
+diff --git a/challenger/src/fs/pattern/step.rs b/challenger/src/fs/pattern/step.rs
+index b4011a3..c44a764 100644
+--- a/challenger/src/fs/pattern/step.rs
++++ b/challenger/src/fs/pattern/step.rs
+@@ -226,7 +226,7 @@ impl Interaction {
+             hierarchy,
+             kind,
+             label,
+-            type_tag: F::algebra_tag(A::DIMENSION, Keccak256Hash.hash_iter(A::algebra_id())),
++            #[cfg(not(feature = "known-digests"))] type_tag: F::algebra_tag(A::DIMENSION, Keccak256Hash.hash_iter(A::algebra_id())), #[cfg(feature = "known-digests")] type_tag: F::algebra_tag(A::DIMENSION, basis_digest(A::algebra_id())),
+             type_name: type_name::<A>(),
+             length,
+         }
+@@ -771,3 +771,19 @@ mod tests {
+         assert!(!end_a.closes(&end_b));
+     }
+ }
++
++/// Keccak-256 of an algebra identity: the embedder's copy when it holds one, else computed.
++#[cfg(feature = "known-digests")]
++fn basis_digest(id: alloc::vec::Vec<u8>) -> [u8; 32] {
++    // SAFETY: the embedder's function takes and returns plain values.
++    if let Some(digest) = unsafe { p3_fs_known_basis(&id) } {
++        return digest;
++    }
++    Keccak256Hash.hash_iter(id)
++}
++
++#[cfg(feature = "known-digests")]
++unsafe extern "Rust" {
++    /// Returns Keccak-256 of `id` when the embedder holds it, or `None` to have it computed.
++    fn p3_fs_known_basis(id: &[u8]) -> Option<[u8; 32]>;
++}
+diff --git a/commit/Cargo.toml b/commit/Cargo.toml
+index 45ebd22..188472f 100644
+--- a/commit/Cargo.toml
++++ b/commit/Cargo.toml
+@@ -13,6 +13,8 @@ categories.workspace = true
+ default = []
+ parallel = ["p3-maybe-rayon/parallel"]
+ test-utils = ["p3-challenger"]
++# Periodic columns at a point through the embedder's field arithmetic (`p3-field/external-ops`).
++external-ops = ["p3-field/external-ops"]
+ 
+ [dependencies]
+ p3-dft.workspace = true
+diff --git a/commit/src/domain.rs b/commit/src/domain.rs
+index b2a8839..4c2e1a3 100644
+--- a/commit/src/domain.rs
++++ b/commit/src/domain.rs
+@@ -412,7 +412,7 @@ impl<Val: TwoAdicField> PolynomialSpace for TwoAdicMultiplicativeCoset<Val> {
+         point: Ext,
+     ) -> Vec<Ext> {
+         debug_assert_eq!(periodic_columns.height(), self.size());
+-
++        #[cfg(feature = "external-ops")] if let Some(values) = external_periodic(self, periodic_columns.as_slice(), point) { return values; }
+         let periodic_columns = periodic_columns.as_slice();
+ 
+         let mut cols_by_period: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+@@ -524,3 +524,47 @@ mod tests {
+         );
+     }
+ }
++
++/// The periodic columns at `point` by the barycentric formula on each period's coset, with its batch
++/// inversion and dot products done by the embedder (`p3_field::external`):
++///
++/// ```text
++///     f(z) = (z^N - g^N) / (N * g^N) * sum_i f(x_i) * x_i / (z - x_i),    x_i = g * h^i
++/// ```
++///
++/// the same polynomial evaluation as `interpolate_coset`. `None` (computed the usual way) when the
++/// embedder declines, or the point is zero or on a coset.
++#[cfg(feature = "external-ops")]
++fn external_periodic<Val: TwoAdicField, Ext: ExtensionField<Val>>(
++    domain: &TwoAdicMultiplicativeCoset<Val>,
++    columns: &[Vec<Val>],
++    point: Ext,
++) -> Option<Vec<Ext>> {
++    let mut result = Ext::zero_vec(columns.len());
++    let mut done = alloc::vec![false; columns.len()];
++    for first in 0..columns.len() {
++        if done[first] {
++            continue;
++        }
++        let period = columns[first].len();
++        let log_period = log2_strict_usize(period);
++        let folds = domain.log_size() - log_period;
++        let shift = domain.shift().exp_power_of_2(folds);
++        let z = point.exp_power_of_2(folds);
++        let xs: Vec<Val> = TwoAdicMultiplicativeCoset::new(shift, log_period)?.iter().collect();
++        let diffs: Vec<Ext> = xs.iter().map(|&x| z - x).collect();
++        if z.is_zero() || diffs.iter().any(Field::is_zero) {
++            return None;
++        }
++        let weights = p3_field::external::mul_base(&batch_multiplicative_inverse(&diffs), &xs)?;
++        let shift_pow = shift.exp_power_of_2(log_period);
++        let factor = (z.exp_power_of_2(log_period) - shift_pow) * shift_pow.mul_2exp_u64(log_period as u64).inverse();
++        for (i, column) in columns.iter().enumerate().skip(first) {
++            if !done[i] && column.len() == period {
++                result[i] = p3_field::external::dot_base(&weights, column)? * factor;
++                done[i] = true;
++            }
++        }
++    }
++    Some(result)
++}
+diff --git a/field/Cargo.toml b/field/Cargo.toml
+index 33eb19e..361b4a5 100644
+--- a/field/Cargo.toml
++++ b/field/Cargo.toml
+@@ -11,6 +11,9 @@ categories.workspace = true
+ 
+ [features]
+ parallel = ["p3-maybe-rayon/parallel"]
++# Lets the embedder compute dot products, products and batch inversions of these field types
++# (`p3_field_external_op`), for an on-chain verifier whose host computes them natively.
++external-ops = []
+ 
+ [dependencies]
+ p3-maybe-rayon.workspace = true
+diff --git a/field/src/batch_inverse.rs b/field/src/batch_inverse.rs
+index 6152405..16a6eee 100644
+--- a/field/src/batch_inverse.rs
++++ b/field/src/batch_inverse.rs
+@@ -27,7 +27,7 @@ use crate::{
+ #[instrument(level = "debug", skip_all)]
+ #[must_use]
+ pub fn batch_multiplicative_inverse<F: Field>(x: &[F]) -> Vec<F> {
+-    let mut result = F::zero_vec(x.len());
++    let mut result = F::zero_vec(x.len()); #[cfg(feature = "external-ops")] if crate::external::batch_inverse(x, &mut result) { return result; }
+     batch_multiplicative_inverse_map(x, |&x| x, &mut result);
+     result
+ }
+diff --git a/field/src/external.rs b/field/src/external.rs
+new file mode 100644
+index 0000000..6966788
+--- /dev/null
++++ b/field/src/external.rs
+@@ -0,0 +1,136 @@
++//! Field arithmetic the embedder may compute (`external-ops`): an on-chain verifier hands it to its host's
++//! native field functions. The embedder recognizes the types by their `TypeId`s and may decline any call,
++//! and then the caller computes the result itself. The field elements are the same either way.
++
++use alloc::vec::Vec;
++use core::any::TypeId;
++
++use crate::{ExtensionField, Field, Powers};
++
++/// `out[0] = sum a[i] * b[i]`, `a` in the extension and `b` in the base field.
++pub const DOT_BASE: u8 = 1;
++/// `out[0] = sum a[i] * b[i]`, in the extension.
++pub const DOT: u8 = 2;
++/// `out[i] = a[i] * b[i]`, `a` in the extension and `b` in the base field.
++pub const MUL_BASE: u8 = 3;
++/// `out[i] = a[i] * b[0]`, in the extension.
++pub const SCALE: u8 = 4;
++/// `out[i] = 1 / a[i]` in the field `ext` names (none of them zero); `b` is unused.
++pub const INVERSE: u8 = 5;
++
++unsafe extern "Rust" {
++    /// Computes `op` over `n` elements and returns true, or returns false to leave it to the caller. The
++    /// pointers hold elements of the types `base` and `ext` name, as many as `op` reads or writes; `out`
++    /// overlaps neither input.
++    fn p3_field_external_op(
++        op: u8,
++        base: TypeId,
++        ext: TypeId,
++        out: *mut u8,
++        a: *const u8,
++        b: *const u8,
++        n: usize,
++    ) -> bool;
++}
++
++fn call<F: Field, EF: Field>(op: u8, out: *mut EF, a: *const EF, b: *const u8, n: usize) -> bool {
++    // SAFETY: the callers pass live slices of the lengths `op` reads and writes, as the hook requires.
++    unsafe {
++        p3_field_external_op(
++            op,
++            TypeId::of::<F>(),
++            TypeId::of::<EF>(),
++            out.cast(),
++            a.cast(),
++            b,
++            n,
++        )
++    }
++}
++
++/// `sum a[i] * b[i]`, or `None` if the embedder declines.
++pub fn dot_base<F: Field, EF: ExtensionField<F>>(a: &[EF], b: &[F]) -> Option<EF> {
++    assert_eq!(a.len(), b.len());
++    let mut out = EF::ZERO;
++    call::<F, EF>(
++        DOT_BASE,
++        &raw mut out,
++        a.as_ptr(),
++        b.as_ptr().cast(),
++        a.len(),
++    )
++    .then_some(out)
++}
++
++/// `sum a[i] * b[i]`, or `None` if the embedder declines.
++pub fn dot<F: Field, EF: ExtensionField<F>>(a: &[EF], b: &[EF]) -> Option<EF> {
++    assert_eq!(a.len(), b.len());
++    let mut out = EF::ZERO;
++    call::<F, EF>(DOT, &raw mut out, a.as_ptr(), b.as_ptr().cast(), a.len()).then_some(out)
++}
++
++/// `a[i] * b[i]` for each `i`, or `None` if the embedder declines.
++pub fn mul_base<F: Field, EF: ExtensionField<F>>(a: &[EF], b: &[F]) -> Option<Vec<EF>> {
++    assert_eq!(a.len(), b.len());
++    let mut out = EF::zero_vec(a.len());
++    call::<F, EF>(
++        MUL_BASE,
++        out.as_mut_ptr(),
++        a.as_ptr(),
++        b.as_ptr().cast(),
++        a.len(),
++    )
++    .then_some(out)
++}
++
++/// `out[i] = a[i] * s` for each `i`, or false if the embedder declines.
++pub fn scale_into<F: Field, EF: ExtensionField<F>>(a: &[EF], s: EF, out: &mut [EF]) -> bool {
++    assert_eq!(a.len(), out.len());
++    call::<F, EF>(
++        SCALE,
++        out.as_mut_ptr(),
++        a.as_ptr(),
++        (&raw const s).cast(),
++        a.len(),
++    )
++}
++
++/// The inverse of each element of `x` into `out`, or false if the embedder declines.
++pub(crate) fn batch_inverse<F: Field>(x: &[F], out: &mut [F]) -> bool {
++    assert_eq!(x.len(), out.len());
++    !x.is_empty()
++        && call::<F, F>(
++            INVERSE,
++            out.as_mut_ptr(),
++            x.as_ptr(),
++            core::ptr::null(),
++            x.len(),
++        )
++}
++
++/// The first `n` powers, each block of them the block before times a power of the base, or `None` if
++/// the embedder declines the first block.
++pub(crate) fn powers<F: Field>(powers: &Powers<F>, n: usize) -> Option<Vec<F>> {
++    if n < 16 {
++        return None;
++    }
++    let mut out = F::zero_vec(n);
++    out[0] = powers.current;
++    let mut step = powers.base;
++    let mut done = 1;
++    while done < n {
++        let block = done.min(n - done);
++        let (head, tail) = out.split_at_mut(done);
++        if !scale_into::<F, F>(&head[..block], step, &mut tail[..block]) {
++            if done == 1 {
++                return None;
++            }
++            for i in 0..block {
++                tail[i] = head[i] * step;
++            }
++        }
++        done += block;
++        step = step.square();
++    }
++    Some(out)
++}
+diff --git a/field/src/field.rs b/field/src/field.rs
+index 4df4135..dfef0e9 100644
+--- a/field/src/field.rs
++++ b/field/src/field.rs
+@@ -1496,7 +1496,7 @@ impl<F: Field> Powers<F> {
+     #[inline]
+     #[must_use]
+     pub fn collect_n(self, n: usize) -> Vec<F> {
+-        self.take(n).collect()
++        #[cfg(feature = "external-ops")] if let Some(powers) = crate::external::powers(&self, n) { return powers; } self.take(n).collect()
+     }
+ }
+ 
+diff --git a/field/src/lib.rs b/field/src/lib.rs
+index 4444d03..42a6c5a 100644
+--- a/field/src/lib.rs
++++ b/field/src/lib.rs
+@@ -33,3 +33,6 @@ pub use paste;
+ pub use sqrt::{tonelli_shanks, tonelli_shanks_two_adic};
+ pub use subfield::HasSubfield;
+ pub use vectorized::*;
++
++#[cfg(feature = "external-ops")]
++pub mod external;
+diff --git a/fri/Cargo.toml b/fri/Cargo.toml
+index 1c2400d..650bbf1 100644
+--- a/fri/Cargo.toml
++++ b/fri/Cargo.toml
+@@ -11,6 +11,13 @@ categories.workspace = true
+ 
+ [features]
+ parallel = ["p3-maybe-rayon/parallel"]
++# Lets the embedder compute the DEEP linear combinations (`p3_fri_external_lc`).
++external-lc = []
++# The DEEP sums at the opening points and the final polynomial through the embedder's field
++# arithmetic (`p3-field/external-ops`).
++external-ops = ["p3-field/external-ops"]
++# Short insertion sorts on the verifier's path (`p3-util/small-sorts`).
++small-sorts = ["p3-util/small-sorts"]
+ 
+ [dependencies]
+ p3-challenger.workspace = true
+diff --git a/fri/src/verifier.rs b/fri/src/verifier.rs
+index 1caf548..5efaca4 100644
+--- a/fri/src/verifier.rs
++++ b/fri/src/verifier.rs
+@@ -622,7 +622,7 @@ where
+             })
+         })
+         .collect();
+-    input_log_heights.sort_unstable_by(|a, b| b.cmp(a));
++    #[cfg(not(feature = "small-sorts"))] input_log_heights.sort_unstable_by(|a, b| b.cmp(a)); #[cfg(feature = "small-sorts")] p3_util::sort_small_by_key(&mut input_log_heights, |&h| core::cmp::Reverse(h));
+     input_log_heights.dedup();
+ 
+     // The tallest input is where folding starts.
+@@ -834,7 +834,7 @@ where
+         // matches the evaluation of the final polynomial sent by the prover.
+ 
+         // Evaluate the final polynomial at x.
+-        let eval: Challenge = proof.final_poly.iter().copied().horner(x);
++        #[cfg(not(feature = "external-ops"))] let eval: Challenge = proof.final_poly.iter().copied().horner(x); #[cfg(feature = "external-ops")] let eval: Challenge = final_poly_at(&proof.final_poly, x);
+ 
+         if eval != folded_eval {
+             return Err(FriError::FinalPolyMismatch);
+@@ -1365,10 +1365,10 @@ where
+             let offset = ladder_offsets.entry(log_height).or_insert(0);
+             let start = *offset;
+             *offset += ps_at_z.len();
+-            let sum_at_z = dot_product(
++            #[cfg(not(feature = "external-ops"))] let sum_at_z = dot_product(
+                 alpha_powers[start..*offset].iter().copied(),
+                 ps_at_z.iter().copied(),
+-            );
++            ); #[cfg(feature = "external-ops")] let sum_at_z = dot_at_z::<Val, Challenge>(&alpha_powers[start..*offset], ps_at_z);
+             (start, sum_at_z)
+         })
+         .collect();
+@@ -1445,7 +1445,7 @@ where
+                         // Note we just checked batch proofs to ensure mat_opening is correct.
+                         // x, z were sent by the verifier.
+                         // ps_at_z was sent to the verifier and we are using fri to prove it is correct.
+-                        let sum_at_x = Challenge::batched_linear_combination(
++                        let sum_at_x = linear_combination(
+                             &alpha_powers[offset..offset + mat_opening.len()],
+                             mat_opening,
+                         );
+@@ -1469,6 +1469,65 @@ where
+         .collect()
+ }
+ 
++/// `Challenge::batched_linear_combination(coeffs, values)`, or, with the `external-lc` feature, the
++/// embedder's `p3_fri_external_lc` when it computes it for these types.
++#[inline]
++fn linear_combination<Val: Field, Challenge: ExtensionField<Val>>(
++    coeffs: &[Challenge],
++    values: &[Val],
++) -> Challenge {
++    #[cfg(feature = "external-lc")]
++    {
++        let mut sum = Challenge::ZERO;
++        // SAFETY: the pointers and the count describe the live slices and `sum`; the embedder casts
++        // them only to the types whose `TypeId`s it was given.
++        let done = coeffs.len() == values.len()
++            && unsafe {
++                p3_fri_external_lc(
++                    core::any::TypeId::of::<Val>(),
++                    core::any::TypeId::of::<Challenge>(),
++                    coeffs.as_ptr().cast(),
++                    values.as_ptr().cast(),
++                    values.len(),
++                    (&raw mut sum).cast(),
++                )
++            };
++        if done {
++            return sum;
++        }
++    }
++    Challenge::batched_linear_combination(coeffs, values)
++}
++
++#[cfg(feature = "external-lc")]
++unsafe extern "Rust" {
++    /// Writes `sum_i coeffs[i] * values[i]` to `out` and returns true, or returns false to leave it
++    /// to the caller. `coeffs`, `values` and `out` point to `[Challenge]`, `[Val]` and `Challenge`.
++    fn p3_fri_external_lc(
++        val: core::any::TypeId,
++        challenge: core::any::TypeId,
++        coeffs: *const u8,
++        values: *const u8,
++        n: usize,
++        out: *mut u8,
++    ) -> bool;
++}
++
++/// `sum_i coeffs[i] * values[i]`, by the embedder when it computes it (`p3_field::external`).
++#[cfg(feature = "external-ops")]
++fn dot_at_z<Val: Field, Challenge: ExtensionField<Val>>(coeffs: &[Challenge], values: &[Challenge]) -> Challenge {
++    p3_field::external::dot::<Val, Challenge>(coeffs, values)
++        .unwrap_or_else(|| dot_product(coeffs.iter().copied(), values.iter().copied()))
++}
++
++/// The final polynomial at `x`: its coefficients against the powers of `x`, by the embedder when it
++/// computes the dot product (`p3_field::external`).
++#[cfg(feature = "external-ops")]
++fn final_poly_at<Val: Field, Challenge: ExtensionField<Val>>(coeffs: &[Challenge], x: Val) -> Challenge {
++    let powers = x.powers().collect_n(coeffs.len());
++    p3_field::external::dot_base(coeffs, &powers).unwrap_or_else(|| coeffs.iter().copied().horner(x))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use alloc::vec;
+diff --git a/merkle-tree/Cargo.toml b/merkle-tree/Cargo.toml
+index 1acc68d..bf81eaa 100644
+--- a/merkle-tree/Cargo.toml
++++ b/merkle-tree/Cargo.toml
+@@ -11,6 +11,8 @@ categories.workspace = true
+ 
+ [features]
+ parallel = ["p3-maybe-rayon/parallel"]
++# Short insertion sorts on the verifier's path (`p3-util/small-sorts`).
++small-sorts = ["p3-util/small-sorts"]
+ 
+ [dependencies]
+ p3-commit.workspace = true
+diff --git a/merkle-tree/src/mmcs/mod.rs b/merkle-tree/src/mmcs/mod.rs
+index 306346a..b6356d8 100644
+--- a/merkle-tree/src/mmcs/mod.rs
++++ b/merkle-tree/src/mmcs/mod.rs
+@@ -290,11 +290,11 @@ impl<P, PW, H, C, const N: usize, const DIGEST_ELEMS: usize>
+ 
+         // Phase 1: order matrices tallest-first so the walk can peek ahead
+         // and consume each one at its injection layer.
+-        let mut heights_tallest_first = dimensions
++        #[cfg(not(feature = "small-sorts"))] let mut heights_tallest_first = dimensions
+             .iter()
+             .enumerate()
+             .sorted_by_key(|(_, dims)| Reverse(dims.height))
+-            .peekable();
++            .peekable(); #[cfg(feature = "small-sorts")] let mut heights_tallest_first = p3_util::sorted_small_by_key(dimensions.iter().enumerate(), |(_, dims)| Reverse(dims.height)).peekable();
+ 
+         // Phase 2: walk from leaves toward the root.
+         //
+@@ -554,7 +554,7 @@ impl<P, PW, H, C, const N: usize, const DIGEST_ELEMS: usize>
+         //
+         //   sorted_unique : ascending distinct leaves (the frontier's leaf layer)
+         let mut sorted_unique: Vec<usize> = indices.to_vec();
+-        sorted_unique.sort_unstable();
++        #[cfg(not(feature = "small-sorts"))] sorted_unique.sort_unstable(); #[cfg(feature = "small-sorts")] p3_util::sort_small_by_key(&mut sorted_unique, |&i| i);
+         sorted_unique.dedup();
+         let n_unique = sorted_unique.len();
+ 
+@@ -621,11 +621,11 @@ impl<P, PW, H, C, const N: usize, const DIGEST_ELEMS: usize>
+         // walk consumes matrices at the same layer boundaries as the per-path
+         // verifier does — this mirrors `verify_batch` line-for-line so the
+         // algebraic checks stay identical.
+-        let mut heights_tallest_first = dimensions
++        #[cfg(not(feature = "small-sorts"))] let mut heights_tallest_first = dimensions
+             .iter()
+             .enumerate()
+             .sorted_by_key(|(_, dims)| Reverse(dims.height))
+-            .peekable();
++            .peekable(); #[cfg(feature = "small-sorts")] let mut heights_tallest_first = p3_util::sorted_small_by_key(dimensions.iter().enumerate(), |(_, dims)| Reverse(dims.height)).peekable();
+ 
+         // Leaf layer width before the walk starts, padded to a full N-ary group.
+         let mut curr_height_padded = padded_len(max_height, N);
+diff --git a/uni-stark/Cargo.toml b/uni-stark/Cargo.toml
+index 1e027cd..6cd721a 100644
+--- a/uni-stark/Cargo.toml
++++ b/uni-stark/Cargo.toml
+@@ -11,6 +11,7 @@ categories.workspace = true
+ 
+ [features]
+ parallel = ["p3-maybe-rayon/parallel"]
++skip-symbolic = []
+ 
+ [dependencies]
+ p3-air.workspace = true
+diff --git a/uni-stark/src/verifier.rs b/uni-stark/src/verifier.rs
+index 074775a..a7f91f6 100644
+--- a/uni-stark/src/verifier.rs
++++ b/uni-stark/src/verifier.rs
+@@ -645,6 +645,15 @@ where
+     // Why: with an empty declaration the next row is never opened, and the constraints fold zeros for it.
+     // An AIR reading such a row would otherwise fail as an opaque evaluation mismatch.
+     let base_degree = 1usize << base_degree_bits;
++    // scratch patch: skip verify-time symbolic evaluation, trusting the AIR's degree hint
++    #[cfg(feature = "skip-symbolic")]
++    let log_num_quotient_chunks = {
++        let _ = (&layout, base_degree);
++        let degree = air.max_constraint_degree().expect("degree hint");
++        p3_util::log2_ceil_usize((degree + config.is_zk()).max(2) - 1)
++    };
++    #[cfg(not(feature = "skip-symbolic"))]
++    let log_num_quotient_chunks = {
+     let constraints = AirConstraints::<Val<SC>>::evaluate(air, layout);
+     constraints
+         .check_next_row_reads()
+@@ -655,8 +664,10 @@ where
+                 column,
+             }
+         })?;
+-    let log_num_quotient_chunks = constraints
+-        .log_num_quotient_chunks(pcs.natural_domain_for_degree(base_degree), config.is_zk());
++    constraints
++        .log_num_quotient_chunks(pcs.natural_domain_for_degree(base_degree), config.is_zk())
++    };
++    
+     let (_, num_quotient_chunks) = checked_log_size_sum(log_num_quotient_chunks, config.is_zk())
+         .ok_or_else(|| InvalidProofShapeError::QuotientDomainTooLarge {
+             air: None,
+diff --git a/util/Cargo.toml b/util/Cargo.toml
+index 55678ba..8bd04aa 100644
+--- a/util/Cargo.toml
++++ b/util/Cargo.toml
+@@ -11,6 +11,8 @@ categories.workspace = true
+ 
+ [features]
+ parallel = ["p3-maybe-rayon/parallel"]
++# Insertion sorts for the verifier's short lists, much smaller code than the standard library's sorts.
++small-sorts = []
+ 
+ [dependencies]
+ p3-maybe-rayon.workspace = true
+diff --git a/util/src/lib.rs b/util/src/lib.rs
+index 794ca45..b3162b1 100644
+--- a/util/src/lib.rs
++++ b/util/src/lib.rs
+@@ -1447,3 +1447,27 @@ mod tests {
+         assert!(!relatively_prime_u64(u64::MAX, u64::MAX));
+     }
+ }
++
++/// Sorts `v` by `key`, stably: the order `sort_by_key` gives, and for a total order on the values themselves
++/// the order `sort_unstable` gives. An insertion sort, for short slices.
++#[cfg(feature = "small-sorts")]
++pub fn sort_small_by_key<T, K: Ord>(v: &mut [T], mut key: impl FnMut(&T) -> K) {
++    for i in 1..v.len() {
++        let mut j = i;
++        while j > 0 && key(&v[j - 1]) > key(&v[j]) {
++            v.swap(j - 1, j);
++            j -= 1;
++        }
++    }
++}
++
++/// The items of `iter` in the order `Itertools::sorted_by_key` gives (a stable sort by `key`).
++#[cfg(feature = "small-sorts")]
++pub fn sorted_small_by_key<I: Iterator, K: Ord>(
++    iter: I,
++    key: impl FnMut(&I::Item) -> K,
++) -> alloc::vec::IntoIter<I::Item> {
++    let mut items: Vec<I::Item> = iter.collect();
++    sort_small_by_key(&mut items, key);
++    items.into_iter()
++}

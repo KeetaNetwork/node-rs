@@ -1,0 +1,16 @@
+[package]
+name = "keeta-zk-probe"
+description = "Calls the engine's zero-knowledge host functions with the arguments it is given"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+keetanetwork-contract-std = { path = "../../../../keetanetwork-contract-std" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
