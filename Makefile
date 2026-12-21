@@ -77,6 +77,8 @@ test-feat:
 	cargo test -p keetanetwork-block --no-default-features --features std,der
 	cargo test -p keetanetwork-block --no-default-features --features std,rasn
 	cargo test -p keetanetwork-block --no-default-features --features std,der,rasn
+	# Unit tests only: the integration tests need the der feature for keetanetwork-asn1's testing helpers
+	cargo test -p keetanetwork-vote --no-default-features --features std,rasn --lib
 	cargo test -p keetanetwork-crypto -p keetanetwork-x509 --all-features
 	# no_std builds (cargo check, since test harness needs std).
 	cargo check -p keetanetwork-error --no-default-features
