@@ -367,6 +367,8 @@ impl VoteError {
 			VoteError::MalformedVoteSignatureValue => "VOTE_MALFORMED_VOTE_SIGNATURE_VALUE",
 			VoteError::MalformedVoteNoBlocksFound => "VOTE_MALFORMED_VOTE_NO_BLOCKS_FOUND",
 
+			VoteError::MalformedNonCanonicalEncoding => "VOTE_MALFORMED_NOT_CANONICAL",
+
 			VoteError::MalformedStaple => "VOTE_MALFORMED_STAPLE",
 			VoteError::MalformedStapleElement { what: "blocks" } => "VOTE_MALFORMED_STAPLE_BLOCKS",
 			VoteError::MalformedStapleElement { what: "votes" } => "VOTE_MALFORMED_STAPLE_VOTES",

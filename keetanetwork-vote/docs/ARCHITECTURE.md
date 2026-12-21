@@ -14,7 +14,7 @@ An engineer reads this page before changing vote construction or adding a second
 
 `vote` owns `Vote`, `VoteQuote`, `UnsignedVote`, and `PossiblyExpiredVote`. A possibly expired vote is parsed and signature-verified. Its validity window may have ended.
 
-`staple` owns `VoteStaple`. `Vote::verify` decodes bytes, rejects non-canonical DER, and checks the issuer signature. `VoteStaple::verify` also enforces canonical ordering, an agreed block set, a single issuer, and uniform permanence at a caller-supplied moment.
+`staple` owns `VoteStaple`. `Vote::verify` decodes bytes, rejects non-canonical DER, and checks the issuer signature. `VoteStaple::verify` also enforces canonical ordering, canonical DER for the staple itself (the bytes it hashes), an agreed block set, a single issuer, and uniform permanence at a caller-supplied moment.
 
 `cert` owns certificate-shaped encoding that uses account `CertSigner`. `fee` owns `Fee` and `Fees` as `Single` or `Multiple`. `validity` owns the validity window. `hash` owns `VoteBlockHash`, `VoteHash`, and `VoteStapleHash`. `validation` owns `ValidationConfig`. `error` owns `VoteError`. `testing` is present when the `testing` feature is on.
 
