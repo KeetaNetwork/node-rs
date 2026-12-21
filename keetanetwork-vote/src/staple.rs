@@ -104,7 +104,7 @@ impl VoteStaple {
 
 		validate_vote_invariants(&votes, config, moment)?;
 
-		// Re-encode to ensure canonical ordering was honoured by the input.
+		// The input must already be in canonical order.
 		let representative_blocks: Vec<BlockHash> = votes
 			.first()
 			.ok_or(VoteError::StapleVotesAtLeastOne)?
@@ -113,6 +113,12 @@ impl VoteStaple {
 
 		assert_block_order(&blocks, &representative_blocks)?;
 		assert_vote_order(&votes)?;
+
+		// The staple is hashed over these bytes, so they must be the one
+		// canonical DER encoding of its blocks and votes.
+		if encode_canonical(&blocks, &votes)? != canonical_bytes {
+			return Err(VoteError::MalformedStaple);
+		}
 
 		Ok(Self { blocks, votes, compressed_bytes: compressed, canonical_bytes })
 	}
@@ -400,6 +406,37 @@ mod tests {
 		let decoded = <VoteStaple as Verifiable>::verify(staple.as_bytes().to_vec(), (config, at))?;
 		assert_eq!(decoded.hash(), staple.hash());
 		Ok(())
+	}
+
+	/// Re-encode the staple's uncompressed bytes with `mutate` applied and
+	/// verify the result at the moment the staple was built for.
+	fn verify_mutated(mutate: fn(Vec<u8>) -> Vec<u8>) -> Result<VoteStaple, VoteError> {
+		let staple = single_vote_staple((0, 60_000), None, 0)?;
+		let canonical = inflate(staple.as_bytes())?;
+		let mutated = deflate(&mutate(canonical))?;
+		VoteStaple::verify(mutated, ValidationConfig::default(), moment(0))
+	}
+
+	#[test]
+	fn test_staple_rejects_trailing_bytes() {
+		let result = verify_mutated(|mut bytes| {
+			bytes.push(0x00);
+			bytes
+		});
+		assert!(matches!(result, Err(VoteError::MalformedStaple)), "{result:?}");
+	}
+
+	#[test]
+	fn test_staple_rejects_non_minimal_length() {
+		// Rewrite the outer SEQUENCE length with one extra leading zero byte
+		let result = verify_mutated(|bytes| {
+			let count = usize::from(bytes[1] & 0x7F);
+			assert!(bytes[1] & 0x80 != 0, "test staple must use a long-form length");
+			let mut out = vec![bytes[0], 0x80 | u8::try_from(count + 1).unwrap_or(0x7F), 0x00];
+			out.extend_from_slice(&bytes[2..]);
+			out
+		});
+		assert!(matches!(result, Err(VoteError::MalformedStaple)), "{result:?}");
 	}
 
 	#[test]
