@@ -1990,6 +1990,21 @@ async fn test_user_client_swap_request_round_trip_builds() -> Result<(), Box<dyn
 		.await?;
 	assert_eq!(blocks.len(), 2, "accepting must yield the taker's block followed by the maker's request");
 
+	let taker_ops = blocks[0].data().operations();
+	assert_eq!(taker_ops.len(), 2, "the taker's block must carry its send and a receive of the maker's send");
+	assert!(matches!(&taker_ops[0], Operation::Send(_)), "the taker's block must start with its send");
+	let Operation::Receive(taker_receive) = &taker_ops[1] else {
+		panic!("the taker's block must end with a receive of the maker's send");
+	};
+	assert_eq!(taker_receive.from.to_string(), accounts.trusted.to_string(), "the receive must name the maker");
+	assert_eq!(
+		taker_receive.token.to_string(),
+		accounts.token.to_string(),
+		"the receive must name the maker's send token"
+	);
+	assert_eq!(taker_receive.amount, Amount::from(SEND_AMOUNT), "the receive must ask for the maker's whole send");
+	assert!(taker_receive.exact, "the receive must be exact");
+
 	let mismatched = maker
 		.accept_swap_request(AcceptSwapRequest { block: request, expected: None })
 		.await;

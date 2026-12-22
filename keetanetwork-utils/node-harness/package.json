@@ -4,14 +4,14 @@
 	"description": "Test harness wrapping the reference TypeScript implementation for cross-implementation compatibility and e2e tests",
 	"license": "Keeta Token Network Community License",
 	"engines": {
-		"node": ">=20"
+		"node": ">=24"
 	},
 	"scripts": {
 		"build": "tsc",
 		"lint": "eslint"
 	},
 	"dependencies": {
-		"@keetanetwork/keetanet-node": "0.18.2",
+		"@keetanetwork/keetanet-node": "0.19.10",
 		"typia": "9.3.1"
 	},
 	"devDependencies": {
