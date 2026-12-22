@@ -610,7 +610,9 @@ impl UserClient {
 
 	/// Accept a maker's swap request, returning the taker's matching block(s)
 	/// followed by the maker's block. Transmit the returned slice together so
-	/// the swap settles atomically.
+	/// the swap settles atomically. The taker's block carries its SEND and an
+	/// exact RECEIVE of the maker's SEND, which representatives accept from
+	/// node 0.19.10.
 	///
 	/// # Errors
 	///
@@ -637,6 +639,8 @@ impl UserClient {
 		let maker = request.block.data().account();
 		let mut builder = self.signed_builder()?;
 		builder.send(maker, &receive.token, send_amount);
+		// The taker asks for the maker's SEND, which comes later in the staple.
+		builder.receive_with(maker, &send.token, send.amount.clone(), true, None);
 
 		let mut blocks = builder.build().await?;
 		blocks.push(request.block);

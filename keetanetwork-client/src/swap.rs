@@ -3,7 +3,8 @@
 //! A swap is a two-block staple: the maker builds a single block sending one
 //! token and receiving another from the counterparty
 //! ([`UserClient::create_swap_request`](crate::UserClient::create_swap_request)),
-//! then the taker validates that request and appends its matching send
+//! then the taker validates that request and appends its matching send and an
+//! exact receive of the maker's send
 //! ([`UserClient::accept_swap_request`](crate::UserClient::accept_swap_request)).
 //! The taker transmits both blocks so neither settles without the other.
 
