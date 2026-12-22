@@ -28,6 +28,7 @@
  */
 
 import * as readline from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import type * as ClientModule from '@keetanetwork/keetanet-node/dist/client/index';
 import type * as AccountModule from '@keetanetwork/keetanet-node/dist/lib/account';
@@ -233,6 +234,40 @@ function nodeHostPort(node: TestNode): string {
 	return(`${options.listenIP}:${options.listenPort}`);
 }
 
+type TestNodeP2POptions = NonNullable<NonNullable<Parameters<typeof createTestNode>[1]>['p2p']>;
+
+/*
+ * Test nodes leave the peer monitor off by default, so turn it on. The
+ * published types leave this option out.
+ */
+const P2P_OPTIONS: TestNodeP2POptions & { peerMonitorInterval: number } = { peerMonitorInterval: 250 };
+
+/* How long the cluster nodes get to find each other at startup */
+const PEERING_TIMEOUT_MS = 30000;
+
+/*
+ * A node booted earlier only learns the later ones through its peer
+ * monitor. Wait until every node knows every other one, so a published
+ * staple replicates to the whole cluster.
+ */
+async function waitForPeering(nodes: TestNode[]): Promise<void> {
+	const deadline = Date.now() + PEERING_TIMEOUT_MS;
+	for (;;) {
+		const peerLists = await Promise.all(nodes.map(async function(node) {
+			return(await node.switch.peers({ includeSelf: false }));
+		}));
+		if (peerLists.every(peers => peers.length >= nodes.length - 1)) {
+			return;
+		}
+
+		if (Date.now() >= deadline) {
+			throw(new Error('the cluster nodes did not find each other'));
+		}
+
+		await sleep(50);
+	}
+}
+
 async function main(): Promise<void> {
 	const trustedKey = Account.fromSeed(TRUSTED_SEED, 0, AccountKeyAlgorithm.ED25519);
 	const repKeys: AccountModule.Account[] = [];
@@ -267,9 +302,16 @@ async function main(): Promise<void> {
 			initialTrustedAccount: trustedKey,
 			ledger: ledgerOptions,
 			peerNodes: nodes.slice(),
-			enableP2P: enableP2P
+			enableP2P: enableP2P,
+			p2p: P2P_OPTIONS,
+			/* Weight changes must show at once, not after the cache expires */
+			nodeConfig: { representativesCacheTTL: 0 }
 		});
 		nodes.push(node);
+	}
+
+	if (enableP2P) {
+		await waitForPeering(nodes);
 	}
 
 	const node = nodes[0];
