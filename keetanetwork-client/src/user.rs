@@ -687,21 +687,17 @@ impl UserClient {
 		}
 	}
 
-	/// Publish each block, paying any required fee with the bound signer.
-	/// Acceptance is the conjunction of every block's result; a rejection
-	/// stops the run.
+	/// Transmit `blocks` as one staple, paying any required fee with the bound
+	/// signer, so either all of them settle or none do. With no blocks there is
+	/// nothing to publish and the result is `true`.
 	async fn originate(&self, blocks: Vec<Block>) -> Result<bool, ClientError> {
 		let signer = self.signer()?;
-		let options = TransmitOptions::default().with_fee_signer(&signer);
-		let mut accepted = true;
-		for block in blocks {
-			accepted &= self.client.publish(block, options.clone()).await?;
-			if !accepted {
-				break;
-			}
+		if blocks.is_empty() {
+			return Ok(true);
 		}
 
-		Ok(accepted)
+		let options = TransmitOptions::default().with_fee_signer(&signer);
+		self.client.transmit(&blocks, options).await
 	}
 }
 
