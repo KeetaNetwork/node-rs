@@ -3,12 +3,19 @@
 
 use std::sync::Arc;
 
+use keetanetwork_account::KeyPairType;
 use keetanetwork_block::testing::generate_ed25519_ref;
 use keetanetwork_block::{Amount, Operation, SetInfo};
-use keetanetwork_client::{ClientError, KeetaClient, UserClient};
+use keetanetwork_client::{ClientConfig, ClientError, KeetaClient, RepEndpoint, UserClient};
 
 fn offline_client() -> KeetaClient {
 	KeetaClient::new("http://127.0.0.1:0/api").with_network(1u8)
+}
+
+/// An offline client that reports a failed request at once, without retries.
+fn offline_client_without_retries() -> KeetaClient {
+	let endpoint = RepEndpoint::new("http://127.0.0.1:0/api", generate_ed25519_ref(0x4c), 1u8);
+	KeetaClient::with_representatives([endpoint], ClientConfig::default().with_max_retries(0)).with_network(1u8)
 }
 
 #[tokio::test]
@@ -54,6 +61,45 @@ async fn build_elides_groups_that_render_to_no_operations() -> Result<(), Client
 
 	let blocks = builder.build().await?;
 	assert!(blocks.is_empty(), "a group of only zero-amount transfers must not seal a no-op block");
+
+	Ok(())
+}
+
+#[tokio::test]
+async fn build_keeps_operations_when_the_head_lookup_fails() -> Result<(), ClientError> {
+	let client = offline_client_without_retries();
+	let signer = generate_ed25519_ref(0x48);
+	let rep = generate_ed25519_ref(0x49);
+	let user = UserClient::from_parts(client, Some(Arc::clone(&signer)));
+
+	let mut builder = user.init_builder()?;
+	builder.set_rep(&rep);
+	assert!(builder.build().await.is_err(), "the head lookup must fail offline");
+
+	builder.with_previous(signer.to_opening_hash());
+	let blocks = builder.build().await?;
+	assert_eq!(blocks.len(), 1, "the retried build must still hold the operation");
+	assert!(matches!(blocks[0].data().operations(), [Operation::SetRep(_)]));
+
+	Ok(())
+}
+
+/// A handle filled by a failed build would keep an address derived from a head
+/// that may have moved by the time the build is retried.
+#[tokio::test]
+async fn failed_head_lookup_leaves_identifiers_unresolved() -> Result<(), ClientError> {
+	let client = offline_client_without_retries();
+	let signer = generate_ed25519_ref(0x4a);
+	let other = generate_ed25519_ref(0x4b);
+	let user = UserClient::from_parts(client, Some(Arc::clone(&signer)));
+
+	let mut builder = user.init_builder()?;
+	builder.with_previous(signer.to_opening_hash());
+	let pending = builder.generate_identifier(KeyPairType::STORAGE, None);
+	builder.for_account(&other).set_rep(&signer);
+
+	assert!(builder.build().await.is_err(), "the head lookup must fail offline");
+	assert!(matches!(pending.get(), Err(ClientError::UnresolvedIdentifier)));
 
 	Ok(())
 }

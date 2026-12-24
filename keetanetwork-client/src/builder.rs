@@ -288,7 +288,13 @@ impl TransactionBuilder {
 	/// Resolve each account group, derive any pending identifiers, and seal
 	/// one signed block per group in group order. `previous` is chained per
 	/// account within the builder, then the ledger head, then the opening.
+	///
+	/// A failed ledger head lookup leaves the accumulated operations in place:
+	/// call `build` again without adding them a second time. Any later error
+	/// leaves the builder empty.
 	pub async fn build(&mut self) -> Result<Vec<Block>, ClientError> {
+		let mut previous_by_account = self.first_previous_by_account().await?;
+
 		let mut groups = core::mem::take(&mut self.groups);
 		let next = Group::new(Arc::clone(&self.primary), Arc::clone(&self.primary));
 		let current = core::mem::replace(&mut self.current, next);
@@ -296,14 +302,10 @@ impl TransactionBuilder {
 			groups.push(current);
 		}
 
-		let mut previous_by_account: BTreeMap<String, BlockHash> = BTreeMap::new();
 		let mut blocks = Vec::with_capacity(groups.len());
 		for group in &groups {
 			let account_key = group.account.to_string();
-			let previous = match previous_by_account.get(&account_key) {
-				Some(hash) => Some(*hash),
-				None => self.first_previous(&group.account).await?,
-			};
+			let previous = previous_by_account.get(&account_key).copied().flatten();
 
 			// A group whose operations all render away (e.g. only zero-amount
 			// transfers) must not seal an empty, head-advancing no-op block.
@@ -315,11 +317,28 @@ impl TransactionBuilder {
 			let block =
 				self.client
 					.seal_block(&group.account, &group.signer, previous, self.purpose, self.date, operations)?;
-			previous_by_account.insert(account_key, block.hash());
+			previous_by_account.insert(account_key, Some(block.hash()));
 			blocks.push(block);
 		}
 
 		Ok(blocks)
+	}
+
+	/// The [`first_previous`](Self::first_previous) of every account with
+	/// operations, keyed by address.
+	async fn first_previous_by_account(&self) -> Result<BTreeMap<String, Option<BlockHash>>, ClientError> {
+		let mut previous_by_account = BTreeMap::new();
+		for group in self.groups.iter().chain([&self.current]) {
+			let account_key = group.account.to_string();
+			if group.ops.is_empty() || previous_by_account.contains_key(&account_key) {
+				continue;
+			}
+
+			let previous = self.first_previous(&group.account).await?;
+			previous_by_account.insert(account_key, previous);
+		}
+
+		Ok(previous_by_account)
 	}
 
 	/// The `previous` for an account's first block: the [`with_previous`](Self::with_previous)
